@@ -13,7 +13,8 @@ import { KnowledgeFile } from "@/lib/knowledge-types";
 import { FileUploaderMeta } from "@/components/knowledge/FileUploaderMeta";
 import { isPdfPreviewableFile } from "@/lib/knowledge-viewer";
 import { formatBytes } from "@/lib/utils";
-import { AlertCircle, FileText, Loader2 } from "lucide-react";
+import { AlertCircle, Loader2 } from "lucide-react";
+import { FileIcon } from "@/components/ui/FileIcon";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
@@ -261,7 +262,7 @@ export const DocumentView = ({
     return (
       <div className="flex h-full min-h-0 flex-col bg-white">
         <div className="flex items-center gap-3 border-b border-gray-200 px-4 py-2.5">
-          <FileText className="h-4 w-4 shrink-0 text-muted" />
+          <FileIcon name={file.file_name} mime={file.mime_type} className="h-4 w-4 shrink-0" />
           <span className="truncate text-sm text-foreground">{file.file_name}</span>
           <span className="text-xs text-muted">{formatBytes(file.file_size)}</span>
           <FileUploaderMeta userId={file.user_id} createdAt={file.create_time} />
@@ -283,7 +284,7 @@ export const DocumentView = ({
   return (
     <div className="flex h-full min-h-0 flex-col bg-white">
       <div className="flex items-center gap-3 border-b border-gray-200 px-4 py-2.5">
-        <FileText className="h-4 w-4 shrink-0 text-muted" />
+        <FileIcon name={file.file_name} mime={file.mime_type} className="h-4 w-4 shrink-0" />
         <span className="truncate text-sm text-foreground">{file.file_name}</span>
         <span className="text-xs text-muted">{formatBytes(file.file_size)}</span>
         <FileUploaderMeta userId={file.user_id} createdAt={file.create_time} />

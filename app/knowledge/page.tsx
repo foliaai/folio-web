@@ -26,6 +26,7 @@ import {
 import { KnowledgeChatPanel } from "@/components/knowledge/KnowledgeChatPanel";
 import { KnowledgeTree } from "@/components/knowledge/KnowledgeTree";
 import { KbFilePanel } from "@/components/knowledge/KbFilePanel";
+import type { AtMention } from "@/components/knowledge/AtFileMentionMenu";
 import { FilePreviewHost } from "@/components/knowledge/FilePreviewHost";
 import { openFilePreview } from "@/lib/file-preview";
 import { useUploadTasks } from "@/components/knowledge/UploadTasksProvider";
@@ -504,6 +505,28 @@ function KnowledgeWorkspace() {
     selectedFolder,
     visibleFiles.length,
   ]);
+
+  /**
+   * 知识库目录里右键「添加到对话」：把文件 / 文件夹以引用放进对话输入框，
+   * 与输入框里 @ 选中是同一条路（对话区把 appendMention 放进这个 ref）。
+   * 对话不在正在浏览的这个库上、或对话当前不可用时，菜单项灰掉并说明原因。
+   */
+  const appendMentionRef = useRef<((mention: AtMention) => void) | null>(null);
+  const directoryAddToChat = useMemo(
+    () => ({
+      enabled: !chatDisabledReason && !!chatScope && chatScope.kbId === selectedKbId,
+      disabledReason:
+        chatScope && chatScope.kbId !== selectedKbId
+          ? "对话当前在别的知识库上：点一下左侧的这个知识库再试"
+          : (chatDisabledReason ?? undefined),
+      add: (mention: AtMention) => {
+        appendMentionRef.current?.(mention);
+        // 手机上目录在抽屉里：放进去之后收起抽屉，才看得到输入框
+        setMobileDrawerOpen(false);
+      },
+    }),
+    [chatDisabledReason, chatScope, selectedKbId],
+  );
 
   const chatNoticeBanner = useMemo(() => {
     if (chatDisabledReason) return null;
@@ -1237,6 +1260,7 @@ function KnowledgeWorkspace() {
               onRetryFile={handleRetryFile}
               onMoveFileToFolder={handleMoveFileToFolder}
               onMoveFolder={handleMoveFolder}
+              addToChat={directoryAddToChat}
             />
           </div>
         </div>
@@ -1282,6 +1306,7 @@ function KnowledgeWorkspace() {
             noticeBanner={chatNoticeBanner ?? undefined}
             enabled
             onToggleMobileTree={() => setMobileDrawerOpen((v) => !v)}
+            appendMentionRef={appendMentionRef}
             className="h-full w-full"
           />
         </div>
@@ -1396,6 +1421,7 @@ function KnowledgeWorkspace() {
               onRetryFile={handleRetryFile}
               onMoveFileToFolder={handleMoveFileToFolder}
               onMoveFolder={handleMoveFolder}
+              addToChat={directoryAddToChat}
             />
           )}
         </div>

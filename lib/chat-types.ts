@@ -223,8 +223,6 @@ export interface ChatRequestPayload {
   folder_id?: string | null;
   /** 请求级临时覆盖 include_subfolders；不传/null 表示沿用 session 默认 */
   include_subfolders?: boolean | null;
-  /** Slash 强制召唤的技能名列表 */
-  forced_skill_names?: string[] | null;
 }
 
 // 客户端 → 服务端
@@ -476,8 +474,6 @@ export type ChatPhase =
 /** GET /api/chat/sessions/{id}/context-status */
 export interface ContextStatusBreakdown {
   system: number;
-  /** 技能索引（已从 system 中扣除）；旧后端未下发时为 undefined */
-  skills?: number;
   tools_schema: number;
   /** 持久化上下文摘要（已从 history 中扣除）；旧后端未下发时为 undefined */
   summary?: number;

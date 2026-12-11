@@ -31,7 +31,6 @@ function formatCompactionTime(iso?: string | null): string {
 const SEGMENT_COLORS = {
   system: "#6b7280",
   tools: "#7b7fe3",
-  skills: "#a16207",
   summary: "#c2405a",
   conversation: "#d1441f",
 } as const;
@@ -87,7 +86,6 @@ export function ContextIndicator({
     return [
       { key: "system", label: "系统提示", value: b.system, color: SEGMENT_COLORS.system },
       { key: "tools", label: "工具定义", value: b.tools_schema, color: SEGMENT_COLORS.tools },
-      { key: "skills", label: "技能", value: b.skills ?? 0, color: SEGMENT_COLORS.skills },
       { key: "summary", label: "历史摘要", value: b.summary ?? 0, color: SEGMENT_COLORS.summary },
       // 当轮 user 输入（含 @ 引用块）与历史同属对话，合并展示
       { key: "conversation", label: "对话历史", value: b.history + b.user, color: SEGMENT_COLORS.conversation },

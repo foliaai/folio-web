@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useRef, DragEvent } from "react";
-import { Upload, FileText, X, Loader2 } from "lucide-react";
+import { Upload, X, Loader2 } from "lucide-react";
+import { FileIcon } from "@/components/ui/FileIcon";
 import { cn } from "@/lib/utils";
 import { DocumentCheckStatus } from "@/lib/types";
 
@@ -129,7 +130,7 @@ export const DocumentUploader = ({
         ) : selectedFile ? (
           <div className="flex flex-col items-center gap-4">
             <div className="rounded-full bg-primary/10 p-4">
-              <FileText className="h-12 w-12 text-primary" />
+              <FileIcon name={selectedFile.name} mime={selectedFile.type} className="h-12 w-12" />
             </div>
             <div className="text-center">
               <p className="text-sm font-medium text-foreground">

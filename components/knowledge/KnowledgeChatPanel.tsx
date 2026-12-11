@@ -27,7 +27,6 @@ import {
   CircleStop,
   Clock,
   Copy,
-  Cpu,
   Database,
   Eye,
   ExternalLink,
@@ -41,7 +40,6 @@ import {
   Plus,
   Search,
   Share2,
-  Sparkle,
   Sparkles,
   Table as TableIcon,
   ThumbsDown,
@@ -59,7 +57,6 @@ import {
 import { MarkdownAnswer } from "@/components/knowledge/MarkdownAnswer";
 import {
   getLastModelLevel,
-  ModelCapabilityIcons,
   ThinkingBulbIcon,
   UnifiedModelPicker,
 } from "@/components/chat/UnifiedModelPicker";
@@ -84,10 +81,10 @@ import type {
   ToolCallRecord,
   UiChatMessage,
 } from "@/lib/chat-types";
+import { knowledgeDraftKey } from "@/lib/composerDraft";
+import { FileIcon } from "@/components/ui/FileIcon";
 import { BrandAvatar } from "@/components/ui/BrandAvatar";
 import { cn, formatDate } from "@/lib/utils";
-import { fetchSkills, type SkillDescriptor } from "@/lib/api/skills";
-import { SlashSkillMenu } from "@/components/skills/SlashSkillMenu";
 import {
   AtFileMentionMenu,
   type AtMention,
@@ -96,25 +93,16 @@ import {
   MentionComposer,
   type MentionComposerHandle,
 } from "@/components/knowledge/MentionComposer";
+import { SlashActionMenu } from "@/components/knowledge/SlashActionMenu";
 import {
-  INTERACTION_MODE_OPTIONS,
-  type InteractionMode,
-  modeFromInteraction,
-} from "@/lib/chat/interaction-modes";
-import {
-  THINKING_LEVEL_LABELS,
-  THINKING_LEVEL_DESCS,
   clampThinkingLevel,
-  isSwitchOnlyThinking,
   isEffortThinking,
-  getOnThinkingLevel,
 } from "@/lib/chat/thinking-levels";
 import {
   getSettingsDefaultThinkingLevel,
   pickSettingsDefaultModel,
   setSettingsDefaultThinkingLevel,
 } from "@/lib/chat/chat-preferences";
-import { isAction } from "@/lib/actions/chat-actions";
 
 interface KnowledgeChatPanelProps {
   knowledgeBaseId: string | null;
@@ -144,6 +132,11 @@ interface KnowledgeChatPanelProps {
   className?: string;
   /** 移动端打开/收起知识库目录与文件树抽屉 */
   onToggleMobileTree?: () => void;
+  /**
+   * 把输入框的「追加引用」交给页面：知识库目录里右键「添加到对话」时，
+   * 页面往这个 ref 里放进的函数会被调用（与输入框里 @ 选中是同一条路、同一颗 pill）。
+   */
+  appendMentionRef?: { current: ((mention: AtMention) => void) | null };
 }
 
 const STARTER_PROMPTS = [
@@ -161,7 +154,6 @@ const CHAT_CONTENT_CLASS = "mx-auto w-full max-w-[880px]";
 const COMPOSER_CONTENT_CLASS = "mx-auto w-full max-w-[928px]";
 
 interface ChatSettings {
-  interactionMode: InteractionMode;
   /** 思考强度档位（pi 标准 7 档之一）；模型不支持思考时为 "off" */
   thinkingLevel: string;
   enableMultimodal: boolean;
@@ -180,6 +172,24 @@ interface ChatSettings {
 // ============================================================
 // 通用展示子组件（与上一版语义一致）
 // ============================================================
+
+/**
+ * 鼠标移进滚动区（消息列表、来源面板）时把焦点挪过去：方向键 / PageUp 能滚它。
+ * 但不从正在用的地方抢：正在输入（输入框、contenteditable）、或焦点在开着的菜单里
+ * （「@」「/」菜单、右键菜单）时不动——不然打着字鼠标划过消息列表就打断输入，
+ * 点完菜单里的一项、鼠标正好落在列表上时，方向键 / Enter 也没反应。
+ * 这些时候要用键盘滚列表，点一下列表就行（点击本来就会把焦点给它）。
+ */
+function focusScrollAreaOnHover(e: React.MouseEvent<HTMLElement>) {
+  const active = document.activeElement;
+  const inUse =
+    active instanceof HTMLElement &&
+    active !== document.body &&
+    (active.isContentEditable ||
+      /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) ||
+      active.closest('[role="listbox"], [role="menu"]') !== null);
+  if (!inUse) e.currentTarget.focus({ preventScroll: true });
+}
 
 function PhasePill({ phase }: { phase: ChatPhase }) {
   const map: Record<
@@ -352,10 +362,6 @@ function getToolFriendlyName(name: string): string {
       return "读取";
     case "read_image_chunks":
       return "读图";
-    case "skills_list":
-      return "技能列表";
-    case "skill_view":
-      return "技能详情";
     default:
       return name;
   }
@@ -378,9 +384,6 @@ function getToolIcon(name: string): ComponentType<{ className?: string }> {
       return FileText;
     case "read_image_chunks":
       return ImageIcon;
-    case "skills_list":
-    case "skill_view":
-      return Wrench;
     default:
       return Wrench;
   }
@@ -420,13 +423,6 @@ function extractToolSummary(tc: ToolCallRecord): string {
     }
     if (args.prompt) return String(args.prompt);
   }
-  if (tc.name === "skills_list") {
-    return args.category ? `分类: ${args.category}` : "全部可用技能";
-  }
-  if (tc.name === "skill_view" && args.skill_name) {
-    return String(args.skill_name);
-  }
-
   for (const [key, val] of Object.entries(args)) {
     if (typeof val === "string" && val.trim()) {
       return `${key}: ${val}`;
@@ -1194,18 +1190,6 @@ function truncateFileName(name: string, maxLen = 16): string {
   return name.slice(0, maxLen - 3) + "...";
 }
 
-function getDocTypeIcon(
-  fileName?: string | null,
-  chunkType?: string | null,
-): ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" | "false" }> {
-  if (chunkType === "table") return TableIcon;
-  if (chunkType === "image") return ImageIcon;
-  const ext = fileName?.split(".").pop()?.toLowerCase();
-  if (ext === "xlsx" || ext === "xls" || ext === "csv") return TableIcon;
-  if (ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "webp") return ImageIcon;
-  return FileText;
-}
-
 /** 来源芯片：最多 2 篇截断微标，其余收进「+N 篇」，点击打开右侧面板 */
 function ReferencedDocumentsBlock({
   citations,
@@ -1221,14 +1205,13 @@ function ReferencedDocumentsBlock({
   // 按文档（file_id / file_name / document_id）去重
   const uniqueDocMap = new Map<
     string,
-    { name: string; type?: string | null; page?: number | null }
+    { name: string; page?: number | null }
   >();
   for (const c of citations) {
     const key = docGroupKey(c);
     if (!uniqueDocMap.has(key)) {
       uniqueDocMap.set(key, {
         name: c.file_name ?? c.document_id ?? c.chunk_id,
-        type: c.chunk_type,
         page: c.page_index,
       });
     }
@@ -1244,7 +1227,6 @@ function ReferencedDocumentsBlock({
       </span>
 
       {visibleDocs.map((doc, i) => {
-        const Icon = getDocTypeIcon(doc.name, doc.type);
         return (
           <button
             key={`${doc.name}-${i}`}
@@ -1253,10 +1235,8 @@ function ReferencedDocumentsBlock({
             className="group inline-flex max-w-[170px] items-center gap-1 truncate rounded-md border border-hairline bg-gray-50/80 px-2 py-0.5 text-[11px] text-muted transition-all hover:border-primary/40 hover:bg-primary/5 hover:text-primary-deep"
             title={`${doc.name}${typeof doc.page === "number" ? ` (P.${doc.page + 1})` : ""} · 点击查看全部来源`}
           >
-            <Icon
-              className="h-3 w-3 shrink-0 text-muted-subtle group-hover:text-primary-deep"
-              aria-hidden="true"
-            />
+            {/* 来源里的文档：文件图标与目录行是同一套（ZCode 的那一套） */}
+            <FileIcon name={doc.name} className="h-3 w-3 shrink-0" />
             <span className="truncate">{truncateFileName(doc.name, 15)}</span>
             {typeof doc.page === "number" ? (
               <span className="shrink-0 text-[10px] text-muted-faint group-hover:text-primary-deep">
@@ -1534,7 +1514,7 @@ function ReferencesSidePanel({
       </div>
       <div
         tabIndex={-1}
-        onMouseEnter={(e) => e.currentTarget.focus({ preventScroll: true })}
+        onMouseEnter={focusScrollAreaOnHover}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none"
       >
         {showScore &&
@@ -1685,7 +1665,8 @@ function DocGroup({
         ) : (
           <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted" />
         )}
-        <FileText className="h-3.5 w-3.5 shrink-0 text-primary" />
+        {/* 来源里的文档：与目录行是同一个文件图标（ZCode 的那一套） */}
+        <FileIcon name={doc.fileName} className="h-4 w-4 shrink-0" />
         <div className="min-w-0 flex-1">
           <span className="text-[13px] font-medium leading-snug text-foreground">
             {doc.fileName}
@@ -1719,8 +1700,13 @@ function DocGroup({
       {open ? (
         <div className="divide-y divide-gray-50">
           {doc.citations.map((c) => {
-            const Icon =
-              (c.chunk_type && CHUNK_TYPE_ICON[c.chunk_type]) || FileText;
+            // 片段是表格 / 图片 / 文本时标片段类型；类型不明的标这篇文档的文件图标
+            const TypeIcon = c.chunk_type ? CHUNK_TYPE_ICON[c.chunk_type] : undefined;
+            const typeIcon = TypeIcon ? (
+              <TypeIcon className="h-3 w-3 shrink-0 text-blue-700" />
+            ) : (
+              <FileIcon name={doc.fileName} className="h-3 w-3 shrink-0" />
+            );
             const pageText =
               typeof c.page_index === "number" ? `p.${c.page_index + 1}` : null;
             const isImage = c.chunk_type === "image";
@@ -1751,7 +1737,7 @@ function DocGroup({
                     <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
                       {c.globalIndex}
                     </span>
-                    <Icon className="h-3 w-3 shrink-0 text-blue-700" />
+                    {typeIcon}
                     {c.section_title ? (
                       <span className="truncate font-medium text-foreground">
                         {c.section_title}
@@ -1767,7 +1753,7 @@ function DocGroup({
                     <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
                       {c.globalIndex}
                     </span>
-                    <Icon className="h-3 w-3 shrink-0 text-blue-700" />
+                    {typeIcon}
                     {c.section_title ? (
                       <span className="truncate font-medium text-foreground">
                         {c.section_title}
@@ -2068,7 +2054,7 @@ function AssistantRoundBlock({
         <div className="rounded-xl border border-primary/20 bg-primary/5 px-4 py-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <FileText className="h-4 w-4 text-primary" />
+              <FileIcon name="调研报告.html" className="h-4 w-4" />
               <span className="text-sm font-medium text-primary-deep">
                 调研报告已生成
               </span>
@@ -2335,7 +2321,9 @@ function ChatTurnBlock({
       {userMessage ? (
         <div className="group relative flex flex-col items-end gap-1 pt-1">
           <div className="relative max-w-[85%] rounded-[20px_20px_4px_20px] bg-primary/5 px-4 py-2.5 text-[14px] sm:text-[15px] leading-relaxed sm:leading-7 text-foreground sm:px-5 sm:py-3 transition-colors hover:bg-primary/10 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
-            <div className="whitespace-pre-wrap break-words leading-relaxed sm:leading-7">{userMessage.content}</div>
+            <div className="whitespace-pre-wrap break-words leading-relaxed sm:leading-7">
+              {userMessage.content}
+            </div>
             {userMessage.retrieval ? (
               <div className="mt-2">
                 <RetrievalChip
@@ -2734,457 +2722,6 @@ function applyModelSelection(
   };
 }
 
-/**
- * Plan 模式选中后在输入栏展示的黄色 pill（与 Cursor 一致；Agent 默认不展示）
- */
-function InteractionModeChip({
-  mode,
-  disabled,
-  onRemove,
-}: {
-  mode: InteractionMode;
-  disabled?: boolean;
-  onRemove: () => void;
-}) {
-  if (mode !== "plan") return null;
-
-  const plan = INTERACTION_MODE_OPTIONS.find((o) => o.key === "plan");
-  if (!plan) return null;
-  const Icon = plan.icon;
-
-  return (
-    <span
-      className={cn(
-        "inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] leading-none whitespace-nowrap box-border",
-        "border-amber-200 bg-amber-50 text-amber-700",
-      )}
-    >
-      <Icon className="h-3 w-3 shrink-0 text-amber-600" strokeWidth={1.75} />
-      <span>{plan.label}</span>
-      {!disabled ? (
-        <button
-          type="button"
-          onClick={onRemove}
-          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-amber-600 transition-colors hover:bg-amber-200/70 hover:text-amber-800"
-          aria-label="退出 Plan 模式"
-        >
-          <X className="h-3 w-3" />
-        </button>
-      ) : null}
-    </span>
-  );
-}
-
-/**
- * ➕ 号浮层配置菜单（Cursor 风格）
- *
- * 结构：顶部搜索框 + 上段模式选择（Agent / Plan）+ 分隔线
- *      + 下段带 > 子菜单（模型 / 技能 / 工具轮）。
- * - 搜索框过滤所有条目文字；
- * - 上段点击选中模式（非 toggle），已选中项显示勾选；
- * - 下段 hover 时在右侧展开子菜单，与 Cursor 一致。
- */
-function PlusConfigMenu({
-  settings,
-  onChange,
-  models,
-  skills,
-  selectedSkills,
-  onToggleSkill,
-  isStreaming,
-  onClose,
-}: {
-  settings: ChatSettings;
-  onChange: (next: ChatSettings) => void;
-  models: ChatModelItem[];
-  skills: SkillDescriptor[];
-  selectedSkills: string[];
-  onToggleSkill: (name: string) => void;
-  isStreaming?: boolean;
-  onClose: () => void;
-}) {
-  const [query, setQuery] = useState("");
-  const [hoveredSub, setHoveredSub] = useState<
-    null | "models" | "skills" | "tools" | "thinking"
-  >(null);
-
-  const q = query.trim().toLowerCase();
-  const match = (text: string) => !q || text.toLowerCase().includes(q);
-
-  const modeDisabled = isStreaming === true;
-
-  // 模式选择：Agent / Plan（点击选中，非 toggle）
-  const modeItems = INTERACTION_MODE_OPTIONS.filter(
-    (it) => match(it.label) || match(it.desc),
-  );
-
-  const currentModelLabel = useMemo(() => {
-    if (!settings.model) return "选择模型";
-    return models.find((m) => m.id === settings.model)?.label ?? settings.model;
-  }, [settings.model, models]);
-
-  const filteredMenuSkills = useMemo(() => {
-    return skills.filter(
-      (s) => match(s.name) || match(s.description) || match("技能"),
-    );
-  }, [skills, q]);
-
-  const skillsValue =
-    selectedSkills.length > 0
-      ? `${selectedSkills.length} 已选`
-      : `${skills.length} 可用`;
-
-  // 当前选中模型的思考选项：强度模型显示档位，开关模型显示开/关
-  const resolvedMenuModel =
-    models.find((m) => m.id === settings.model) ?? models[0];
-  const thinkingLevels = resolvedMenuModel?.thinking_levels?.length
-    ? resolvedMenuModel.thinking_levels
-    : ["off"];
-  const thinkingAvailable =
-    (resolvedMenuModel?.supports_thinking ?? false) &&
-    thinkingLevels.length > 1;
-  const switchOnlyThinking = isSwitchOnlyThinking(thinkingLevels);
-  const onThinkingLevel = getOnThinkingLevel(thinkingLevels);
-  const thinkingValue = !thinkingAvailable
-    ? "不支持"
-    : switchOnlyThinking
-      ? settings.thinkingLevel === "off"
-        ? "关"
-        : "开"
-      : (THINKING_LEVEL_LABELS[settings.thinkingLevel] ??
-        settings.thinkingLevel);
-
-  const subItems = [
-    {
-      key: "models" as const,
-      icon: Cpu,
-      label: "模型",
-      value: currentModelLabel,
-    },
-    thinkingAvailable
-      ? {
-          key: "thinking" as const,
-          icon: ThinkingBulbIcon,
-          label: switchOnlyThinking ? "Thinking" : "思考强度",
-          value: thinkingValue,
-        }
-      : null,
-    {
-      key: "skills" as const,
-      icon: Sparkle,
-      label: "技能",
-      value: skillsValue,
-    },
-  ].filter((it): it is NonNullable<typeof it> => {
-    if (it === null) return false;
-    if (it.key === "skills") {
-      return (
-        match(it.label) || match(it.value) || filteredMenuSkills.length > 0
-      );
-    }
-    return match(it.label) || match(it.value);
-  });
-
-  return (
-    <>
-      <div className="fixed inset-0 z-40" onClick={onClose} />
-      <div className="absolute bottom-full left-0 z-50 mb-2 w-60 overflow-visible rounded-xl border border-gray-200 bg-white shadow-xl">
-        {/* 顶部搜索框 */}
-        <div className="flex items-center gap-1.5 border-b border-gray-100 px-2.5 py-2">
-          <Search className="h-3.5 w-3.5 shrink-0 text-muted" />
-          <input
-            autoFocus
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索配置项…"
-            className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted"
-          />
-        </div>
-
-        <div className="relative">
-          {/* 上段：模式选择（Agent / Plan） */}
-          {modeItems.length > 0 ? (
-            <div className="p-1.5">
-              {modeItems.map((it) => {
-                const Icon = it.icon;
-                const selected = settings.interactionMode === it.key;
-                return (
-                  <button
-                    key={it.key}
-                    type="button"
-                    disabled={modeDisabled}
-                    onClick={() => {
-                      if (modeDisabled) return;
-                      if (!selected) {
-                        onChange({ ...settings, interactionMode: it.key });
-                      }
-                      onClose();
-                    }}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
-                      modeDisabled
-                        ? "cursor-not-allowed opacity-50"
-                        : "hover:bg-gray-50",
-                      selected && it.key === "plan" && "bg-amber-50",
-                      selected && it.key === "agent" && "bg-gray-50",
-                    )}
-                    title={it.desc}
-                  >
-                    <Icon
-                      className={cn(
-                        "h-4 w-4 shrink-0",
-                        selected && it.key === "plan"
-                          ? "text-amber-600"
-                          : selected
-                            ? "text-primary"
-                            : "text-muted",
-                      )}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div
-                        className={cn(
-                          "truncate text-xs font-medium",
-                          selected && it.key === "plan"
-                            ? "text-amber-700"
-                            : "text-foreground",
-                        )}
-                      >
-                        {it.label}
-                      </div>
-                      <div className="truncate text-[10px] text-muted">
-                        {it.desc}
-                      </div>
-                    </div>
-                    {selected ? (
-                      <Check
-                        className={cn(
-                          "h-3.5 w-3.5 shrink-0",
-                          it.key === "plan" ? "text-amber-600" : "text-primary",
-                        )}
-                      />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
-          {/* 分隔线 */}
-          {modeItems.length > 0 && subItems.length > 0 ? (
-            <div className="mx-3 h-px bg-gray-100" />
-          ) : null}
-
-          {/* 下段：hover 时在右侧展开子菜单（Cursor 风格） */}
-          {subItems.length > 0 ? (
-            <div className="p-1.5">
-              {subItems.map((it) => {
-                const Icon = it.icon;
-                const isHovered = hoveredSub === it.key;
-                return (
-                  <div
-                    key={it.key}
-                    className="relative"
-                    onMouseEnter={() => setHoveredSub(it.key)}
-                    onMouseLeave={() => setHoveredSub(null)}
-                  >
-                    <div
-                      className={cn(
-                        "flex w-full cursor-default items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
-                        isHovered && "bg-gray-50",
-                      )}
-                    >
-                      <Icon className="h-4 w-4 shrink-0 text-muted" />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium text-foreground">
-                          {it.label}
-                        </div>
-                      </div>
-                      <span className="max-w-[88px] truncate text-[10px] text-muted">
-                        {it.value}
-                      </span>
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted" />
-                    </div>
-
-                    {isHovered && it.key === "models" ? (
-                      <div className="absolute bottom-0 left-full z-10 -ml-1 pl-2">
-                        <div className="w-48 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
-                          <div className="max-h-56 overflow-y-auto p-1">
-                            {models.length === 0 ? (
-                              <div className="flex items-center gap-1 px-2.5 py-2 text-[11px] text-muted">
-                                <Loader2 className="h-3 w-3 animate-spin" />{" "}
-                                加载模型中…
-                              </div>
-                            ) : (
-                              models.map((m) => (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  onClick={() =>
-                                    onChange(applyModelSelection(settings, m))
-                                  }
-                                  className={cn(
-                                    "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-gray-50",
-                                    m.id === settings.model && "bg-primary/5",
-                                  )}
-                                >
-                                  <span
-                                    className={cn(
-                                      "min-w-0 flex-1 truncate text-xs",
-                                      m.id === settings.model
-                                        ? "text-primary"
-                                        : "text-foreground",
-                                    )}
-                                  >
-                                    {m.label}
-                                  </span>
-                                  <ModelCapabilityIcons model={m} />
-                                  {m.id === settings.model ? (
-                                    <Check className="h-3 w-3 shrink-0 text-primary" />
-                                  ) : null}
-                                </button>
-                              ))
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {isHovered && it.key === "thinking" ? (
-                      <div className="absolute bottom-0 left-full z-10 -ml-1 pl-2">
-                        <div className="w-44 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
-                          <div className="max-h-56 overflow-y-auto p-1">
-                            {(switchOnlyThinking
-                              ? [
-                                  {
-                                    lvl: "off",
-                                    label: "关",
-                                    desc: "关闭思考链",
-                                  },
-                                  {
-                                    lvl: onThinkingLevel,
-                                    label: "开",
-                                    desc: "开启思考链",
-                                  },
-                                ]
-                              : thinkingLevels.map((lvl) => ({
-                                  lvl,
-                                  label: THINKING_LEVEL_LABELS[lvl] ?? lvl,
-                                  desc: THINKING_LEVEL_DESCS[lvl],
-                                }))
-                            ).map((it) => {
-                              const selected = switchOnlyThinking
-                                ? it.label === "关"
-                                  ? settings.thinkingLevel === "off"
-                                  : settings.thinkingLevel !== "off"
-                                : settings.thinkingLevel === it.lvl;
-                              return (
-                                <button
-                                  key={it.lvl}
-                                  type="button"
-                                  onClick={() => {
-                                    onChange({
-                                      ...settings,
-                                      thinkingLevel: it.lvl,
-                                    });
-                                  }}
-                                  title={it.desc}
-                                  className={cn(
-                                    "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-gray-50",
-                                    selected && "bg-primary/5",
-                                  )}
-                                >
-                                  <ThinkingBulbIcon
-                                    className={cn(
-                                      "h-3.5 w-3.5 shrink-0",
-                                      it.lvl === "off"
-                                        ? "text-gray-300"
-                                        : "text-primary",
-                                    )}
-                                  />
-                                  <span
-                                    className={cn(
-                                      "min-w-0 flex-1 truncate text-xs",
-                                      selected
-                                        ? "text-primary"
-                                        : "text-foreground",
-                                    )}
-                                  >
-                                    {it.label}
-                                  </span>
-                                  {selected ? (
-                                    <Check className="h-3 w-3 shrink-0 text-primary" />
-                                  ) : null}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {isHovered && it.key === "skills" ? (
-                      <div className="absolute bottom-0 left-full z-10 -ml-1 pl-2">
-                        <div className="w-48 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
-                          <div className="max-h-56 overflow-y-auto p-1">
-                            {filteredMenuSkills.length === 0 ? (
-                              <div className="px-2.5 py-2 text-[11px] text-muted">
-                                暂无可用技能
-                              </div>
-                            ) : (
-                              filteredMenuSkills.map((skill) => {
-                                const selected = selectedSkills.includes(
-                                  skill.name,
-                                );
-                                return (
-                                  <button
-                                    key={skill.name}
-                                    type="button"
-                                    onClick={() => onToggleSkill(skill.name)}
-                                    className={cn(
-                                      "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-gray-50",
-                                      selected && "bg-primary/5",
-                                    )}
-                                    title={skill.description}
-                                  >
-                                    <Sparkle className="h-3.5 w-3.5 shrink-0 text-neutral-500" />
-                                    <span
-                                      className={cn(
-                                        "min-w-0 flex-1 truncate text-xs",
-                                        selected
-                                          ? "text-primary"
-                                          : "text-foreground",
-                                      )}
-                                    >
-                                      {skill.name}
-                                    </span>
-                                    {selected ? (
-                                      <Check className="h-3 w-3 shrink-0 text-primary" />
-                                    ) : null}
-                                  </button>
-                                );
-                              })
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-
-          {modeItems.length === 0 && subItems.length === 0 ? (
-            <div className="px-3 py-4 text-center text-[11px] text-muted">
-              无匹配配置项
-            </div>
-          ) : null}
-        </div>
-      </div>
-    </>
-  );
-}
-
 // ============================================================
 // 主面板
 // ============================================================
@@ -3200,6 +2737,7 @@ export const KnowledgeChatPanel = ({
   enabled = true,
   className,
   onToggleMobileTree,
+  appendMentionRef,
 }: KnowledgeChatPanelProps) => {
   const chat = useKnowledgeChat({
     knowledgeBaseId,
@@ -3247,31 +2785,29 @@ export const KnowledgeChatPanel = ({
   // input 是编辑器纯文本镜像（用于发送禁用判断 / slash 触发 / 布局），
   // 真正的富文本与 pill 由 MentionComposer 维护。
   const [input, setInput] = useState("");
-  const [selectedSkillNames, setSelectedSkillNames] = useState<string[]>([]);
   // 当前编辑器里内联 @ 引用（Cursor 式，可多个，文件/目录混选）
   const [mentions, setMentions] = useState<AtMention[]>([]);
   // 由编辑器算出的 @ 触发词（null=未触发；""=浏览；非空=搜索）
   const [atQuery, setAtQuery] = useState<string | null>(null);
+  // 由编辑器算出的 `/` 触发词（null=未触发；""=刚敲下/；非空=过滤词），只用来唤起动作菜单
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const composerRef = useRef<MentionComposerHandle>(null);
-  const [availableSkills, setAvailableSkills] = useState<SkillDescriptor[]>([]);
+  // 页面上别处（知识库目录的右键「添加到对话」）要把引用放进输入框时走这里
+  useEffect(() => {
+    if (!appendMentionRef) return;
+    appendMentionRef.current = (mention) => composerRef.current?.appendMention(mention);
+    return () => {
+      appendMentionRef.current = null;
+    };
+  }, [appendMentionRef]);
   const [reportHtml, setReportHtml] = useState<string | null>(null);
   const [reportCitations, setReportCitations] = useState<Citation[]>([]);
 
-  // 加载可用技能列表（首次挂载）
-  useEffect(() => {
-    fetchSkills({ enabledOnly: true })
-      .then(setAvailableSkills)
-      .catch(() => {});
-  }, []);
   const [settings, setSettings] = useState<ChatSettings>({
-    interactionMode: "agent",
     thinkingLevel: "off",
     enableMultimodal: false,
     model: "",
   });
-  // ➕ 号浮层配置菜单开关（临时态，无需持久化）
-  const [plusMenuOpen, setPlusMenuOpen] = useState<boolean>(false);
 
   // 模型清单（页面级单例，多个 chip 共享，不会重复请求）
   const { models } = useChatModels();
@@ -3363,13 +2899,9 @@ export const KnowledgeChatPanel = ({
   // 同一会话内（含刷新）：chip 当前值 → 目录上次选择 → 会话 model → 列表第一项。
   const prevSessionIdRef = useRef<string | null>(null);
 
-  // 切换会话时重置为 Agent（后端尚无 plan 持久化）
-  useEffect(() => {
-    if (!activeSession?.session_id) return;
-    setSettings((prev) => ({ ...prev, interactionMode: "agent" }));
-    inputMultilineRef.current = false;
-    setInputMultiline(false);
-  }, [activeSession?.session_id]);
+  // 切换会话时不再手动把输入框扳回单行：MentionComposer 换会话后会按那个会话的草稿重新量一次行数
+  // 并回调（updateInputLayout 据此切换单 / 多行）。以前这里强制回单行，可文字还留在输入框里，
+  // 带换行的内容会被单行布局挡住；现在草稿按会话各存各的，布局跟着内容走
 
   useEffect(() => {
     if (!activeSession) return;
@@ -3542,10 +3074,7 @@ export const KnowledgeChatPanel = ({
   const handleSelectSession = useCallback(
     async (sessionId: string) => {
       // 模型/档位的 session 级恢复由下方 activeSession 同步 effect 统一处理
-      // （session 记忆优先于 kb 级记忆），这里只重置交互模式
-      setSettings((prev) => ({ ...prev, interactionMode: "agent" }));
-      inputMultilineRef.current = false;
-      setInputMultiline(false);
+      // （session 记忆优先于 kb 级记忆）。单 / 多行布局由编辑器换会话后重新量出来，不在这里扳
       await selectSession(sessionId);
     },
     [selectSession],
@@ -3558,7 +3087,6 @@ export const KnowledgeChatPanel = ({
     async (name: string) => {
       if (name === "clear") {
         // 清空当前会话的消息（保留会话本身）
-        setSelectedSkillNames([]);
         composerRef.current?.clear();
         setMentions([]);
         try {
@@ -3566,9 +3094,8 @@ export const KnowledgeChatPanel = ({
         } catch (error) {
           console.error("清空上下文失败:", error);
         }
-      } else if (name === "summary") {
+      } else if (name === "compact") {
         // 总结对话上下文（后端生成摘要并标记旧消息）
-        setSelectedSkillNames([]);
         composerRef.current?.clear();
         setMentions([]);
         try {
@@ -3581,24 +3108,13 @@ export const KnowledgeChatPanel = ({
     [clearMessages, summarizeContext],
   );
 
-  const slashMenu = SlashSkillMenu({
-    skills: availableSkills,
+  const actionMenu = SlashActionMenu({
     query: slashQuery,
-    onSelectMode: (mode) => {
-      setSettings((prev) => ({ ...prev, interactionMode: mode }));
+    onSelect: (name) => {
+      // 动作：直接执行，不入编辑器
+      void handleAction(name);
       composerRef.current?.removeSlashTrigger();
     },
-    onSelect: (name, kind) => {
-      if (kind === "action") {
-        // 动作：直接执行，不入编辑器
-        void handleAction(name);
-        composerRef.current?.removeSlashTrigger();
-      } else {
-        // 技能：作为内联 pill 插入编辑器（同时清掉行首 `/` 触发词）
-        composerRef.current?.insertSkill(name);
-      }
-    },
-    disabled: effectiveDisabled || isStreaming,
   });
 
   const atMenu = AtFileMentionMenu({
@@ -3611,11 +3127,10 @@ export const KnowledgeChatPanel = ({
     disabled: effectiveDisabled || isStreaming,
   });
 
-  // 切换知识库时清空编辑器（@ 引用仅在当前知识库内有效）
+  // 切换知识库时清空编辑器（@ 引用仅在当前知识库内有效）。清空交给 MentionComposer 在会话切换时做
+  // （原来那份草稿留在它自己的会话名下，不跟着过来）；这里只收掉编辑器透出来的状态
   useEffect(() => {
-    composerRef.current?.clear();
     setMentions([]);
-    setSelectedSkillNames([]);
     setAtQuery(null);
     setSlashQuery(null);
     inputMultilineRef.current = false;
@@ -3629,16 +3144,8 @@ export const KnowledgeChatPanel = ({
     const turnMentions: AtMention[] = preset
       ? []
       : (composerRef.current?.getMentions() ?? mentions);
-    const skillNames = (
-      preset ? [] : (composerRef.current?.getSkills() ?? selectedSkillNames)
-    ).filter((name) => !isAction(name));
-    // 允许仅含 @ / skill pill、无额外文字时发送
-    if (
-      !preset &&
-      !content &&
-      turnMentions.length === 0 &&
-      skillNames.length === 0
-    ) {
+    // 允许仅含 @ pill、无额外文字时发送
+    if (!preset && !content && turnMentions.length === 0) {
       return;
     }
     // 清空输入
@@ -3664,20 +3171,20 @@ export const KnowledgeChatPanel = ({
         : clampedThinkingLevel;
     const effectiveMultimodal = resolvedModel?.supports_multimodal === true;
     await send(content, {
-      mode: modeFromInteraction(settings.interactionMode),
+      // 界面上已经没有 Plan 入口，固定按 agent 发。仍每轮显式带上：后端按本轮的 mode 走，
+      // 顺带盖掉会话里早先存下的 mode
+      mode: "agent",
       thinkingLevel: effectiveThinkingLevel,
       enableMultimodal: effectiveMultimodal,
       // 用户选了具体 model 才透传；空字符串 → 沿用 session 当前偏好。
       // 注意：这里不再传 modelPreset——preset 是后端事项，前端只表达"我要这个具体模型"。
       ...(settings.model ? { model: settings.model } : {}),
-      forcedSkillNames: skillNames.length > 0 ? skillNames : undefined,
       // @ 内联引用（软引用，可多个）：透传给后端解析为引用块 + seeding
       mentions:
         turnMentions.length > 0
           ? turnMentions.map((m) => ({ kind: m.kind, id: m.id }))
           : undefined,
     });
-    setSelectedSkillNames([]);
   };
 
   const handleRename = async () => {
@@ -3706,8 +3213,6 @@ export const KnowledgeChatPanel = ({
   // 这样侧边栏的「新建」按钮与 banner 「新建文件夹会话」按钮共享同一行为，
   // 由"用户当前是否站在某 folder 上"自然区分，不再需要一个隐藏开关。
   const handleNewSession = useCallback(async () => {
-    // 新会话固定默认 Agent 模式
-    setSettings((prev) => ({ ...prev, interactionMode: "agent" }));
     const nextModelId = pickSettingsDefaultModel(models);
     const resolvedModel =
       models.find((m) => m.id === nextModelId) ?? models[0];
@@ -3767,7 +3272,7 @@ export const KnowledgeChatPanel = ({
 
   const placeholder = effectiveDisabled
     ? "当前上下文不可问答"
-    : "描述你想要查询的内容，/调用指令和技能，@知识库中的文件";
+    : "描述你想要查询的内容，/调用指令，@知识库中的文件";
 
   // 转换消息列表为轮次结构（Turn-based）并累积跨轮 citations
   const chatTurns = useMemo(() => {
@@ -3927,9 +3432,7 @@ export const KnowledgeChatPanel = ({
                 ref={scrollRef}
                 tabIndex={-1}
                 onScroll={handleScroll}
-                onMouseEnter={(e) =>
-                  e.currentTarget.focus({ preventScroll: true })
-                }
+                onMouseEnter={focusScrollAreaOnHover}
                 style={{ scrollbarGutter: "stable both-edges" }}
                 className="flex-1 min-h-0 overflow-y-auto overscroll-contain outline-none"
               >
@@ -4094,7 +3597,7 @@ export const KnowledgeChatPanel = ({
                       showMultilineLayout ? "rounded-2xl" : "rounded-full py-2",
                     )}
                   >
-                    {slashMenu.renderMenu()}
+                    {actionMenu.renderMenu()}
                     {atMenu.renderMenu()}
                     {/* 隐藏探测：克隆编辑器 HTML，在单行窄宽度下预测是否仍是一行 */}
                     <div
@@ -4110,51 +3613,6 @@ export const KnowledgeChatPanel = ({
                           : "flex items-center gap-1.5 px-3",
                       )}
                     >
-                      {!showMultilineLayout ? (
-                        <div className="relative flex shrink-0 items-center gap-1.5">
-                          <div className="relative shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setPlusMenuOpen((v) => !v)}
-                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white text-muted transition-colors hover:border-primary hover:text-primary"
-                              title="配置（模式 / 模型 / 技能 / 工具轮）"
-                              aria-label="配置"
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                            </button>
-                            {plusMenuOpen ? (
-                              <PlusConfigMenu
-                                settings={settings}
-                                onChange={setSettings}
-                                models={models}
-                                skills={availableSkills}
-                                selectedSkills={selectedSkillNames.filter(
-                                  (name) => !isAction(name),
-                                )}
-                                onToggleSkill={(name) => {
-                                  if (selectedSkillNames.includes(name)) {
-                                    composerRef.current?.removeSkill(name);
-                                  } else {
-                                    composerRef.current?.insertSkill(name);
-                                  }
-                                }}
-                                isStreaming={isStreaming}
-                                onClose={() => setPlusMenuOpen(false)}
-                              />
-                            ) : null}
-                          </div>
-                          <InteractionModeChip
-                            mode={settings.interactionMode}
-                            disabled={isStreaming}
-                            onRemove={() =>
-                              setSettings((prev) => ({
-                                ...prev,
-                                interactionMode: "agent",
-                              }))
-                            }
-                          />
-                        </div>
-                      ) : null}
                       <MentionComposer
                         ref={composerRef}
                         disabled={
@@ -4170,7 +3628,6 @@ export const KnowledgeChatPanel = ({
                         onChange={({
                           text,
                           mentions: ms,
-                          skills,
                           atQuery: q,
                           slashQuery: sq,
                           lineCount,
@@ -4179,7 +3636,6 @@ export const KnowledgeChatPanel = ({
                         }) => {
                           setInput(text);
                           setMentions(ms);
-                          setSelectedSkillNames(skills);
                           setAtQuery(q);
                           setSlashQuery(sq);
                           updateInputLayout(
@@ -4191,57 +3647,19 @@ export const KnowledgeChatPanel = ({
                         }}
                         onMenuKeyDown={(e) => {
                           if (atMenu.handleKeyDown(e)) return;
-                          if (slashMenu.handleKeyDown(e)) return;
+                          if (actionMenu.handleKeyDown(e)) return;
                         }}
                         onSubmit={() => void handleSend()}
+                        // 草稿按会话存；会话还没定下来（刚进页面、换了知识库）时先不定归属
+                        draftKey={
+                          activeSessionId ? knowledgeDraftKey(activeSessionId) : null
+                        }
                       />
                       {showMultilineLayout ? (
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                            <div className="relative shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => setPlusMenuOpen((v) => !v)}
-                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white text-muted transition-colors hover:border-primary hover:text-primary"
-                                title="配置（模式 / 模型 / 技能 / 工具轮）"
-                                aria-label="配置"
-                              >
-                                <Plus className="h-3.5 w-3.5" />
-                              </button>
-                              {plusMenuOpen ? (
-                                <PlusConfigMenu
-                                  settings={settings}
-                                  onChange={setSettings}
-                                  models={models}
-                                  skills={availableSkills}
-                                  selectedSkills={selectedSkillNames.filter(
-                                    (name) => !isAction(name),
-                                  )}
-                                  onToggleSkill={(name) => {
-                                    if (selectedSkillNames.includes(name)) {
-                                      composerRef.current?.removeSkill(name);
-                                    } else {
-                                      composerRef.current?.insertSkill(name);
-                                    }
-                                  }}
-                                  isStreaming={isStreaming}
-                                  onClose={() => setPlusMenuOpen(false)}
-                                />
-                              ) : null}
-                            </div>
-                            <InteractionModeChip
-                              mode={settings.interactionMode}
-                              disabled={isStreaming}
-                              onRemove={() =>
-                                setSettings((prev) => ({
-                                  ...prev,
-                                  interactionMode: "agent",
-                                }))
-                              }
-                            />
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {/* 上下文构成 + 缓存命中（ZCode 式：小圈=缓存，浮层=构成） */}
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5" />
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {/* 上下文构成 + 缓存命中（ZCode 式：小圈=缓存，浮层=构成） */}
                             <ContextIndicator
                               report={contextStatus}
                               cacheRate={sessionCacheRate}

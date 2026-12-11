@@ -4,16 +4,19 @@
  * MentionComposer — 支持原子 @ pill 的富文本输入框（Cursor 式 @）
  *
  * 设计（Cursor 式内联 token）：
- * - 使用 contenteditable，把 @ 文件/目录、/ 技能都渲染成「原子 pill」（contentEditable=false 的 span）：
+ * - 使用 contenteditable，把 @ 文件/目录渲染成「原子 pill」（contentEditable=false 的 span）：
  *   无边框、与正文同字号；整颗删除、不可被部分编辑、可在文本任意位置插入、可多个，混在自然语言里。
- *   （@ 文件=图标+名称，青色；/ 技能=`/技能名`，橙色。）
- * - DOM 即数据源：每次变更序列化出 { text, mentions, skills, atQuery, slashQuery } 通过 onChange 透出。
- *   - text：纯文本（@ pill 序列化为 `@标签`，/ skill pill 不进文本，<br> 序列化为换行），用于显示/持久化/发送。
- *   - mentions / skills：有序列表；删除 pill 即自动消失；**均不限次数、可重复**。
- *   - atQuery / slashQuery：基于「光标位置」算出的触发词（null=未触发），`/` 不限行首。
- * - 通过 ref 暴露命令式方法：focus / clear / insertMention / insertSkill / removeSkill /
- *   removeSlashTrigger / getText / getMentions / getSkills。
- * - skill pill：仅 Backspace 原子删除；点击无交互（不可编辑、无链接）。
+ *   （@ 文件 = 文件图标 + 名称，文件图标是全站那一套、ZCode 那套图；目录是统一的文件夹图形；青色。）
+ * - DOM 即数据源：每次变更序列化出 { text, mentions, atQuery, slashQuery } 通过 onChange 透出。
+ *   - text：全文（@ pill 序列化为 `@标签`，<br> 序列化为换行），用于显示/持久化/发送。
+ *   - mentions：有序列表；删除 pill 即自动消失；**不限次数、可重复**。
+ *   - atQuery / slashQuery：基于「光标位置」算出的触发词（null=未触发），`/` 不限行首；
+ *     slashQuery 只用来唤起输入框的 `/` 动作菜单。
+ * - 通过 ref 暴露命令式方法：focus / clear / insertMention / appendMention / removeSlashTrigger /
+ *   getText / getMentions / remeasure。appendMention 是给知识库目录的右键「添加到对话」用的：
+ *   追加到草稿末尾，pill 与 @ 选中的是同一颗。
+ * - 草稿按会话存（lib/composerDraft，做法照 ZCode）：每次内容变化把编辑器里的内容存进 localStorage，
+ *   刷新、切走再回来还在；换了会话（draftKey 变了）输入框就换成那个会话自己的草稿，引用变回 pill。
  *
  * 键位：
  * - 先把 keydown 交给父组件路由给浮层菜单（方向键/Enter/Esc 选中）；菜单消费后 return。
@@ -26,10 +29,14 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { cn } from "@/lib/utils";
+import { loadDraft, saveDraft } from "@/lib/composerDraft";
+import { armFileIconFallback, fileIconHtml } from "@/components/ui/FileIcon";
+import { FOLDER_ICON_SVG } from "@/components/ui/FolderGlyph";
 import type { AtMention } from "@/components/knowledge/AtFileMentionMenu";
 
 export interface MentionComposerHandle {
@@ -37,16 +44,15 @@ export interface MentionComposerHandle {
   clear: () => void;
   /** 在当前 @ 触发处（光标处）插入一颗 pill，并移除已敲入的 `@关键字` */
   insertMention: (mention: AtMention) => void;
-  /** 在光标处插入内联 skill pill（移除 `/` 触发词） */
-  insertSkill: (name: string) => void;
-  /** 按名称移除内联 skill pill */
-  removeSkill: (name: string) => void;
-  /** 移除行首 `/` 触发词（含已输入的过滤关键字），Slash 菜单选中后调用 */
+  /**
+   * 把一颗 pill 追加到草稿末尾：知识库目录里右键「添加到对话」时用（那时焦点在目录上，不看光标）。
+   * pill 与 @ 菜单选中的是同一颗，发出去的请求也一样；前面不是空白先补一个空格，后面跟一个空格。
+   */
+  appendMention: (mention: AtMention) => void;
+  /** 移除行首 `/` 触发词（含已输入的过滤关键字），`/` 动作菜单选中后调用 */
   removeSlashTrigger: () => void;
   getText: () => string;
   getMentions: () => AtMention[];
-  /** 当前编辑器内联 skill pill 的技能名列表 */
-  getSkills: () => string[];
   /** 布局切换后强制重新测量行数 */
   remeasure: () => void;
 }
@@ -54,8 +60,6 @@ export interface MentionComposerHandle {
 interface ComposerState {
   text: string;
   mentions: AtMention[];
-  /** 内联 skill pill 的技能名列表（有序，删除 pill 即自动消失） */
-  skills: string[];
   atQuery: string | null;
   /** 基于光标位置的 `/` 触发词（null=未触发；""=刚敲下/；非空=过滤词） */
   slashQuery: string | null;
@@ -79,6 +83,104 @@ interface MentionComposerProps {
   onSubmit?: () => void;
   /** 单行紧凑模式：固定 h-7，避免空内容撑高 */
   compact?: boolean;
+  /**
+   * 这份输入属于哪个会话的草稿（lib/composerDraft 的键），换了会话输入框就换成那个会话的草稿。
+   * null = 还没有会话（刚进页面、换了知识库或目录，会话还没定下来）：这时不恢复也不存；
+   * 定下来之前已经打的字留着，记到那个会话名下。
+   */
+  draftKey?: string | null;
+}
+
+/** 草稿的存法：编辑器里的内容按顺序一段一段存（文字 / 引用），换行在文字里是 \n，恢复时原样放回去 */
+type DraftPart = string | AtMention;
+
+/** 把编辑器里的内容读成草稿的几段 */
+function draftParts(root: Node): DraftPart[] {
+  const parts: DraftPart[] = [];
+  const addText = (t: string) => {
+    if (!t) return;
+    const last = parts[parts.length - 1];
+    if (typeof last === "string") parts[parts.length - 1] = last + t;
+    else parts.push(t);
+  };
+  root.childNodes.forEach((node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      addText(node.textContent ?? "");
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const el = node as HTMLElement;
+    if (el.dataset.mentionId) {
+      parts.push({
+        kind: (el.dataset.mentionKind as "file" | "folder") ?? "file",
+        id: el.dataset.mentionId,
+        label: el.dataset.mentionLabel ?? "",
+        indexed: el.dataset.mentionIndexed === "true",
+      });
+      return;
+    }
+    if (el.tagName === "BR") {
+      addText("\n");
+      return;
+    }
+    if (el.tagName === "DIV") addText("\n");
+    draftParts(el).forEach((part) => {
+      if (typeof part === "string") addText(part);
+      else parts.push(part);
+    });
+  });
+  return parts;
+}
+
+/** 读出存着的草稿；看不懂的（旧格式 / 被改过）当作没有 */
+function readDraftParts(raw: string): DraftPart[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  const parts: DraftPart[] = [];
+  for (const item of parsed as unknown[]) {
+    if (typeof item === "string") {
+      parts.push(item);
+      continue;
+    }
+    const mention = item as Partial<AtMention> | null;
+    if (
+      !mention ||
+      (mention.kind !== "file" && mention.kind !== "folder") ||
+      typeof mention.id !== "string" ||
+      typeof mention.label !== "string"
+    ) {
+      return null;
+    }
+    parts.push({
+      kind: mention.kind,
+      id: mention.id,
+      label: mention.label,
+      indexed: mention.indexed === true,
+    });
+  }
+  return parts;
+}
+
+/** 把存着的草稿放回（清空后的）编辑器：引用是 pill、换行是 <br>，与存之前是同一个样子 */
+function renderDraft(editor: HTMLElement, parts: DraftPart[]): void {
+  editor.innerHTML = "";
+  const fragment = document.createDocumentFragment();
+  for (const part of parts) {
+    if (typeof part === "string") {
+      part.split("\n").forEach((line, i) => {
+        if (i > 0) fragment.appendChild(document.createElement("br"));
+        if (line) fragment.appendChild(document.createTextNode(line));
+      });
+      continue;
+    }
+    fragment.appendChild(buildPill(part));
+  }
+  editor.appendChild(fragment);
 }
 
 const NBSP = "\u00A0";
@@ -86,7 +188,7 @@ const NBSP = "\u00A0";
 /** 测量 contenteditable 当前占用的视觉行数 */
 function measureLineCount(el: HTMLElement): number {
   const text = (el.textContent ?? "").replace(/\u00A0/g, " ");
-  const hasPill = el.querySelector("[data-mention-id],[data-skill-name]");
+  const hasPill = el.querySelector("[data-mention-id]");
   if (!text.trim() && !hasPill) return 1;
 
   const style = window.getComputedStyle(el);
@@ -98,20 +200,17 @@ function measureLineCount(el: HTMLElement): number {
   return Math.max(1, Math.round(contentHeight / lineHeight));
 }
 
-/** 递归把编辑器 DOM 序列化为 { text, mentions, skills }
+/** 递归把编辑器 DOM 序列化为 { text, mentions }
  *
  * - @ 文件/目录 pill → 文本里序列化为 `@标签`，并进 mentions；
- * - / skill pill     → **不进文本**（skill 由 forced_skill_names 单独透传），只进 skills；
  * - <br> → 换行。
  */
 function serialize(root: Node): {
   text: string;
   mentions: AtMention[];
-  skills: string[];
 } {
   let text = "";
   const mentions: AtMention[] = [];
-  const skills: string[] = [];
   root.childNodes.forEach((node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       text += node.textContent ?? "";
@@ -130,11 +229,6 @@ function serialize(root: Node): {
       text += `@${mention.label}`;
       return;
     }
-    if (el.dataset.skillName) {
-      // skill pill 不参与文本（避免污染发送/持久化的 query）
-      skills.push(el.dataset.skillName);
-      return;
-    }
     if (el.tagName === "BR") {
       text += "\n";
       return;
@@ -146,9 +240,8 @@ function serialize(root: Node): {
     const sub = serialize(el);
     text += sub.text;
     mentions.push(...sub.mentions);
-    skills.push(...sub.skills);
   });
-  return { text, mentions, skills };
+  return { text, mentions };
 }
 
 /** 基于当前光标算出 @ 触发词 */
@@ -206,32 +299,8 @@ function escapeHtml(s: string): string {
     .replace(/>/g, "&gt;");
 }
 
-// 内联图标（lucide 路径），1em × 1em，与正文行高对齐
-const FILE_ICON_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" ' +
-  'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-  'stroke-linecap="round" stroke-linejoin="round" class="shrink-0">' +
-  '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>' +
-  '<path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>';
-const FOLDER_ICON_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" ' +
-  'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-  'stroke-linecap="round" stroke-linejoin="round" class="shrink-0">' +
-  '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 ' +
-  '0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
-
 const PILL_LEADING_SLOT =
   "relative inline-block h-[1em] w-[1em] shrink-0 align-[-0.125em] overflow-hidden";
-
-function placeCursorAfter(node: Node): void {
-  const sel = window.getSelection();
-  if (!sel) return;
-  const r = document.createRange();
-  r.setStartAfter(node);
-  r.collapse(true);
-  sel.removeAllRanges();
-  sel.addRange(r);
-}
 
 const PILL_REMOVE_BTN =
   '<button type="button" tabindex="-1" data-pill-remove ' +
@@ -273,27 +342,16 @@ function buildPill(mention: AtMention): HTMLSpanElement {
       ? `${mention.label}（未完成索引）`
       : `${mention.kind === "folder" ? "目录" : "文件"}：${mention.label}`,
   );
-  const icon = mention.kind === "folder" ? FOLDER_ICON_SVG : FILE_ICON_SVG;
+  // 目录是统一的文件夹图形；文件是文件图标（全站同一套，与目录行、首页都一样）
+  const icon =
+    mention.kind === "folder" ? FOLDER_ICON_SVG : fileIconHtml(mention.label, "h-full w-full");
   span.innerHTML =
     `<span class="${PILL_LEADING_SLOT}">` +
     `<span class="pill-icon absolute inset-0 inline-flex items-center justify-center transition-opacity group-hover:opacity-0">${icon}</span>` +
     `${PILL_REMOVE_BTN}</span>` +
     `<span class="inline truncate group-hover:underline">${escapeHtml(mention.label)}</span>`;
-  return span;
-}
-
-/** / skill pill：不可点击编辑，仅 Backspace 删除 */
-function buildSkillPill(name: string): HTMLSpanElement {
-  const span = document.createElement("span");
-  span.dataset.skillName = name;
-  span.contentEditable = "false";
-  span.setAttribute("data-skill", "true");
-  span.className = cn(
-    "skill-token mx-0.5 inline max-w-[240px] cursor-default select-none align-baseline",
-    "text-sm leading-[inherit] whitespace-nowrap text-orange-500"
-  );
-  span.setAttribute("aria-label", `技能：${name}`);
-  span.textContent = `/${name}`;
+  // 文件的图标是拼出来的 <img>：加载不到时退到通用图标
+  armFileIconFallback(span.querySelector("img"));
   return span;
 }
 
@@ -301,11 +359,13 @@ export const MentionComposer = forwardRef<
   MentionComposerHandle,
   MentionComposerProps
 >(function MentionComposer(
-  { disabled, placeholder, className, onChange, onMenuKeyDown, onSubmit, compact },
+  { disabled, placeholder, className, onChange, onMenuKeyDown, onSubmit, compact, draftKey },
   ref
 ) {
   const editorRef = useRef<HTMLDivElement>(null);
   const [isEmpty, setIsEmpty] = useState(true);
+  // 现在的输入记在哪个会话的草稿名下（null = 会话还没定下来，不存）
+  const draftKeyRef = useRef<string | null>(null);
   // 去重：只有 text / mentions / atQuery 真正变化才回调父组件
   const lastSigRef = useRef<string>("");
   // 保存最新 onChange，避免 selectionchange 监听里闭包过期
@@ -317,18 +377,15 @@ export const MentionComposer = forwardRef<
   const emit = useCallback(() => {
     const editor = editorRef.current;
     if (!editor) return;
-    const { text, mentions, skills } = serialize(editor);
+    const { text, mentions } = serialize(editor);
     const cleanText = text.replace(/\u00A0/g, " ");
     const atQuery = computeAtQuery(editor);
     const slashQuery = computeSlashQuery(editor);
     const lineCount = measureLineCount(editor);
-    setIsEmpty(
-      cleanText.trim() === "" && mentions.length === 0 && skills.length === 0
-    );
+    setIsEmpty(cleanText.trim() === "" && mentions.length === 0);
     const sig = JSON.stringify({
       t: cleanText,
       m: mentions.map((x) => `${x.kind}:${x.id}`),
-      s: skills,
       q: atQuery,
       sq: slashQuery,
       lc: lineCount,
@@ -336,10 +393,14 @@ export const MentionComposer = forwardRef<
     });
     if (sig === lastSigRef.current) return;
     lastSigRef.current = sig;
+    // 没发出去的内容存成草稿（只剩空白、也没有引用就不算）
+    saveDraft(
+      draftKeyRef.current,
+      cleanText.trim() || mentions.length ? JSON.stringify(draftParts(editor)) : "",
+    );
     onChangeRef.current({
       text: cleanText,
       mentions,
-      skills,
       atQuery,
       slashQuery,
       lineCount,
@@ -347,6 +408,33 @@ export const MentionComposer = forwardRef<
       editorWidth: editor.clientWidth,
     });
   }, []);
+
+  // 草稿跟着会话走：换了会话（draftKey 变了）输入框换成那个会话自己的草稿。上一个会话的文字
+  // 不用在这里存——每次变更时已经存回它名下了，存着的和输入框里的始终一致
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const prevKey = draftKeyRef.current;
+    draftKeyRef.current = draftKey ?? null;
+    if (!draftKey) {
+      // 离开了原来的会话（换了知识库 / 目录，新会话还没定下来）：输入框清空，
+      // 里面的字已经存在它名下；这之后打的字归接下来的那个会话
+      if (prevKey && (editor.textContent ?? "").trim()) {
+        editor.innerHTML = "";
+        lastSigRef.current = "";
+        emit();
+      }
+      return;
+    }
+    // 会话还没定下来的那一小会儿用户已经打了字：留着它，记到这个会话名下
+    if (!prevKey && (editor.textContent ?? "").trim()) {
+      saveDraft(draftKey, JSON.stringify(draftParts(editor)));
+      return;
+    }
+    renderDraft(editor, readDraftParts(loadDraft(draftKey)) ?? []);
+    lastSigRef.current = "";
+    emit();
+  }, [draftKey, emit]);
 
   // 监听全局 selectionchange，用于在光标移动时刷新 atQuery（带去重，不会抖动）
   useEffect(() => {
@@ -419,6 +507,47 @@ export const MentionComposer = forwardRef<
     [emit]
   );
 
+  /** 把一颗 pill 追加到草稿末尾（说明见 MentionComposerHandle.appendMention） */
+  const appendMention = useCallback(
+    (mention: AtMention) => {
+      const editor = editorRef.current;
+      if (!editor || disabled) return;
+      editor.focus();
+      let last: Node | null = editor.lastChild;
+      while (last && last.nodeType === Node.TEXT_NODE && last.textContent === "") {
+        last = last.previousSibling;
+      }
+      // 内容全删之后浏览器会留一个换行占位：编辑器里只剩它时清掉，不然 pill 会落到第二行
+      const onlyBreak =
+        !!last &&
+        last.nodeType === Node.ELEMENT_NODE &&
+        (last as HTMLElement).tagName === "BR" &&
+        !editor.querySelector("[data-mention-id]") &&
+        (editor.textContent ?? "").trim() === "";
+      if (onlyBreak) editor.innerHTML = "";
+      else if (last && !(last.nodeType === Node.TEXT_NODE && /\s$/.test(last.textContent ?? ""))) {
+        // 前面有内容、末尾不是空白：补一个空格隔开（上一颗 pill 后面本来就跟着空格，就不再补）
+        editor.appendChild(document.createTextNode(NBSP));
+      }
+      const pill = buildPill(mention);
+      const space = document.createTextNode(NBSP);
+      editor.appendChild(pill);
+      editor.appendChild(space);
+      const sel = window.getSelection();
+      if (sel) {
+        // 光标落到空格之后：接着打的字跟在 pill 后面
+        const after = document.createRange();
+        after.setStartAfter(space);
+        after.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(after);
+      }
+      lastSigRef.current = "";
+      emit();
+    },
+    [disabled, emit]
+  );
+
   const removeSlashTrigger = useCallback(() => {
     const editor = editorRef.current;
     if (!editor) return;
@@ -427,75 +556,6 @@ export const MentionComposer = forwardRef<
     editor.focus();
     emit();
   }, [emit]);
-
-  // 在光标处插入 skill pill（移除 `/` 触发词）
-  const insertSkill = useCallback(
-    (name: string) => {
-      const editor = editorRef.current;
-      if (!editor) return;
-      editor.focus();
-
-      const sel = window.getSelection();
-      const pill = buildSkillPill(name);
-      const space = document.createTextNode(NBSP);
-
-      if (!sel || sel.rangeCount === 0) {
-        editor.appendChild(pill);
-        editor.appendChild(space);
-        lastSigRef.current = "";
-        emit();
-        return;
-      }
-
-      const range = sel.getRangeAt(0);
-      const node = range.startContainer;
-      const offset = range.startOffset;
-
-      if (node.nodeType === Node.TEXT_NODE) {
-        const content = node.textContent ?? "";
-        const before = content.slice(0, offset);
-        const m = before.match(/(?:^|\s|\u00A0)(\/[^\s/]*)$/);
-        const triggerLen = m ? m[1].length : 0;
-        const startIdx = offset - triggerLen;
-        const del = document.createRange();
-        del.setStart(node, startIdx);
-        del.setEnd(node, offset);
-        del.deleteContents();
-        const insert = document.createRange();
-        insert.setStart(node, startIdx);
-        insert.collapse(true);
-        insert.insertNode(space);
-        insert.insertNode(pill);
-        placeCursorAfter(space);
-      } else {
-        range.deleteContents();
-        range.insertNode(space);
-        range.insertNode(pill);
-        placeCursorAfter(space);
-      }
-      lastSigRef.current = "";
-      emit();
-    },
-    [emit]
-  );
-
-  // 按名称移除内联 skill pill（同名可多个，此处移除全部；配置菜单取消时用）
-  const removeSkill = useCallback(
-    (name: string) => {
-      const editor = editorRef.current;
-      if (!editor) return;
-      let removed = false;
-      editor.querySelectorAll("[data-skill-name]").forEach((n) => {
-        if ((n as HTMLElement).dataset.skillName !== name) return;
-        removePillElement(n as HTMLElement);
-        removed = true;
-      });
-      if (!removed) return;
-      lastSigRef.current = "";
-      emit();
-    },
-    [emit]
-  );
 
   useImperativeHandle(
     ref,
@@ -508,8 +568,7 @@ export const MentionComposer = forwardRef<
         emit();
       },
       insertMention,
-      insertSkill,
-      removeSkill,
+      appendMention,
       removeSlashTrigger,
       getText: () => {
         const editor = editorRef.current;
@@ -521,14 +580,9 @@ export const MentionComposer = forwardRef<
         if (!editor) return [];
         return serialize(editor).mentions;
       },
-      getSkills: () => {
-        const editor = editorRef.current;
-        if (!editor) return [];
-        return serialize(editor).skills;
-      },
       remeasure: () => emit(),
     }),
-    [emit, insertMention, insertSkill, removeSkill, removeSlashTrigger]
+    [emit, insertMention, appendMention, removeSlashTrigger]
   );
 
   // 退格：原子删除紧邻光标左侧的 pill
@@ -542,8 +596,7 @@ export const MentionComposer = forwardRef<
     const isPill = (n: Node | null): n is HTMLElement =>
       !!n &&
       n.nodeType === Node.ELEMENT_NODE &&
-      ((n as HTMLElement).dataset.mentionId !== undefined ||
-        (n as HTMLElement).dataset.skillName !== undefined);
+      (n as HTMLElement).dataset.mentionId !== undefined;
 
     let target: HTMLElement | null = null;
     if (node.nodeType === Node.TEXT_NODE) {
@@ -580,15 +633,9 @@ export const MentionComposer = forwardRef<
     return true;
   }, [emit]);
 
-  // 文件 pill hover × 删除；skill pill 点击无交互
+  // 文件 pill hover × 删除
   const handleEditorMouseDown = useCallback(
     (e: React.MouseEvent) => {
-      const skillPill = (e.target as HTMLElement).closest("[data-skill-name]");
-      if (skillPill && editorRef.current?.contains(skillPill)) {
-        e.preventDefault();
-        return;
-      }
-
       const btn = (e.target as HTMLElement).closest("[data-pill-remove]");
       if (!btn) return;
       e.preventDefault();

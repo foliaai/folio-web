@@ -27,11 +27,11 @@ import {
 import {
   ChevronRight,
   CornerUpLeft,
-  File as FileIcon,
   Folder as FolderIcon,
   Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { FileIcon } from "@/components/ui/FileIcon";
 import {
   fetchFolders,
   fetchFolderFiles,
@@ -68,7 +68,8 @@ type Row =
   | { kind: "folder"; data: FolderInfo }
   | { kind: "file"; data: KnowledgeFile };
 
-function isIndexed(file: KnowledgeFile): boolean {
+/** 文件是否已完成索引（@ 菜单与目录右键菜单里的「未完成索引」提示共用这个口径） */
+export function isIndexed(file: KnowledgeFile): boolean {
   return file.index_status === "success" || file.status === 2;
 }
 
@@ -330,10 +331,10 @@ export function AtFileMentionMenu({
           }}
           type="button"
           onMouseEnter={() => setHighlightIndex(index)}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            activateRow(row);
-          }}
+          // 按下只拦掉抢焦点，动作放在 click：按下时就换列表的话，这一行会被换掉，
+          // document 上的「点外面关闭」就把这次点击当成点到菜单外面了
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => activateRow(row)}
           className={cn(baseCls, "text-neutral-500")}
         >
           <CornerUpLeft className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
@@ -370,10 +371,9 @@ export function AtFileMentionMenu({
           </button>
           <button
             type="button"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              drillInto(folder.folder_id);
-            }}
+            // 同「返回上级」：按下不抢焦点，进目录放在 click
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => drillInto(folder.folder_id)}
             className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-700"
             title="进入目录"
             aria-label={`进入目录 ${folder.folder_name}`}
@@ -401,10 +401,8 @@ export function AtFileMentionMenu({
         className={baseCls}
         title={file.file_name}
       >
-        <FileIcon
-          className="h-3.5 w-3.5 shrink-0 text-neutral-500"
-          strokeWidth={1.75}
-        />
+        {/* 与目录行是同一个文件图标（ZCode 的那一套） */}
+        <FileIcon name={file.file_name} mime={file.mime_type} className="h-4 w-4 shrink-0" />
         <span className="min-w-0 flex-1 truncate">{file.file_name}</span>
         {!indexed ? (
           <span className="shrink-0 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-600">

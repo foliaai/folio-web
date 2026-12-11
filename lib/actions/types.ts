@@ -1,9 +1,7 @@
 /**
  * 动作（Action）类型定义
  *
- * 动作是用户可通过 "/" 菜单触发的直接操作，与技能（Skill）不同：
- * - 技能：注入 system prompt，由 LLM 执行
- * - 动作：前端直接执行，不经过 LLM
+ * 动作是用户可通过 "/" 菜单触发的直接操作，由前端直接执行，不经过 LLM。
  */
 
 /** 动作类型 */
@@ -17,7 +15,7 @@ export interface ActionDescriptor {
   description: string;
   /** 图标名称（lucide-react 图标名） */
   icon: string;
-  /** 类型标识，用于区分技能和动作 */
+  /** 类型标识（固定为 "action"） */
   type: ActionType;
   /** 分类标签 */
   category: string;
@@ -32,20 +30,3 @@ export interface ActionContext {
   /** 发送消息回调（用于总结对话） */
   onSendMessage: (content: string) => Promise<void>;
 }
-
-/** 菜单项类型（技能或动作） */
-export type MenuItem =
-  | {
-      kind: "skill";
-      name: string;
-      description: string;
-      category: string;
-      source: "builtin" | "custom";
-    }
-  | {
-      kind: "action";
-      name: string;
-      description: string;
-      category: string;
-      icon: string;
-    };

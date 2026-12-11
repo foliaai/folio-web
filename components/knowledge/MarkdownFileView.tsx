@@ -18,7 +18,8 @@
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import { AlertCircle, FileText, Loader2 } from "lucide-react";
+import { AlertCircle, Loader2 } from "lucide-react";
+import { FileIcon } from "@/components/ui/FileIcon";
 import ReactMarkdown from "react-markdown";
 import { useEffect, useRef, useState } from "react";
 
@@ -157,7 +158,7 @@ export function MarkdownFileView({
   return (
     <div className="flex h-full min-h-0 flex-col bg-white">
       <div className="flex items-center gap-3 border-b border-gray-200 px-4 py-2.5">
-        <FileText className="h-4 w-4 shrink-0 text-muted" />
+        <FileIcon name={fileName} className="h-4 w-4 shrink-0" />
         <span className="truncate text-sm text-foreground">{fileName}</span>
         {fileSize ? (
           <span className="shrink-0 text-xs text-muted">

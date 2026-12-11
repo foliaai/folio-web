@@ -38,7 +38,9 @@ export interface AgentStreamHandlers {
 
 export interface AgentStreamHandle {
   send: (frame: AgentClientFrame) => void;
-  stop: () => void;
+  stop: (sessionId?: string | null) => void;
+  subscribeSession: (sessionId: string) => void;
+  stopSubagent: (sessionId: string | null, id: string) => void;
   close: () => void;
   readyState: () => number;
 }
@@ -88,7 +90,15 @@ export function openAgentStream(handlers: AgentStreamHandlers) {
 
   return {
     send,
-    stop: () => send({ type: "stop" }),
+    stop: (sessionId?: string | null) =>
+      send(sessionId ? { type: "stop", data: { session_id: sessionId } } : { type: "stop" }),
+    subscribeSession: (sessionId: string) =>
+      send({ type: "session.subscribe", data: { session_id: sessionId } }),
+    stopSubagent: (sessionId: string | null, id: string) =>
+      send({
+        type: "subagent.stop",
+        data: sessionId ? { session_id: sessionId, id } : { id },
+      }),
     close: () => {
       closedByUs = true;
       if (pingTimer != null) window.clearInterval(pingTimer);
