@@ -4,7 +4,7 @@
  * SkillList — 技能市场与管理（现代卡片式最优网格布局 + 艺术封面 + 启停交互）
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   Trash2,
   Search,
@@ -27,6 +27,8 @@ interface SkillListProps {
   onToggle: (name: string, enabled: boolean) => void;
   onDelete: (name: string) => void;
   onCreate: () => void;
+  /** 页首标题位置的内容：技能页用它放「技能 / MCP 服务」分段切换 */
+  headerTabs?: ReactNode;
 }
 
 type FilterSource = "all" | "builtin" | "custom" | "enabled";
@@ -38,6 +40,7 @@ export function SkillList({
   onToggle,
   onDelete,
   onCreate,
+  headerTabs,
 }: SkillListProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<FilterSource>("all");
@@ -126,8 +129,10 @@ export function SkillList({
           {/* 标题与主操作按钮 */}
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h1 className="text-xl font-bold text-foreground">技能集市与管理</h1>
-              <p className="mt-1 text-xs text-muted">
+              {headerTabs ?? (
+                <h1 className="text-xl font-bold text-foreground">技能集市与管理</h1>
+              )}
+              <p className={cn("text-xs text-muted", headerTabs && "mt-2")}>
                 为智能体配置专属的领域专长、推理范式与工具调度能力（总计 {skills.length} 个技能 · {enabledCount} 个启用中）
               </p>
             </div>

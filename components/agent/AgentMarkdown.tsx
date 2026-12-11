@@ -4,7 +4,9 @@
  * 通用 Agent 正文 Markdown 渲染
  *
  * 管道与知识库 MarkdownAnswer 同源(remark-gfm / math / katex),差异:
- * - 无内联引用 chip(agent 消息无 citations)
+ * - 内联引用 chip 需显式传 citations(子 agent 带回 / message.done 下发的
+ *   引用对象):有值时文本节点里的 [cN] 走 citationChips 副本替换成 chip,
+ *   没有值时行为与原来完全一致(agent 消息历史上无 citations)
  * - 代码块走浅色主题 CodeBlock(卡片 + 语法高亮 + 复制),行内 code 浅绿胶囊
  *   —— 不使用知识库正文的 prose-pre 深色底
  * - 额外开 rehype-raw + rehype-sanitize:MinerU 的解析产物里表格是内嵌
@@ -29,6 +31,11 @@ import {
 } from "@/components/ui/MermaidBlock";
 
 import { CodeBlockPre, InlineCode } from "@/components/agent/CodeBlock";
+import {
+  buildCitationLookup,
+  makeCitationComponents,
+} from "@/components/agent/subagent/citationChips";
+import type { Citation } from "@/lib/chat-types";
 
 /** 消毒白名单:GitHub 基线 + 允许 class(catalog 类装饰)与表格对齐属性 */
 const SANITIZE_SCHEMA = {
@@ -123,9 +130,12 @@ function rehypeLatexText() {
 export function AgentMarkdown({
   content,
   inflight,
+  citations,
 }: {
   content: string;
   inflight?: boolean;
+  /** 有值时文本节点里的 [cN] 替换为引用 chip；不传 / undefined 时行为与原来完全一致 */
+  citations?: Citation[];
 }) {
   const components = useMemo(
     () => ({
@@ -160,6 +170,19 @@ export function AgentMarkdown({
     [],
   );
 
+  // citations 有值时叠加 [cN] → chip 的容器转换（p/li/td/th/strong/em/span/h1-h6，
+  // 代码块与 pre 不处理）；无值时保持原 components，行为不变
+  const lookup = useMemo(
+    () => (citations && citations.length > 0 ? buildCitationLookup(citations) : null),
+    [citations],
+  );
+  // 仅用于去重 console.warn；不参与渲染序号
+  const warnedUnknown = useMemo(() => new Set<string>(), [lookup]);
+  const componentsWithChips = useMemo(() => {
+    if (!lookup) return components;
+    return { ...makeCitationComponents(lookup, warnedUnknown), ...components };
+  }, [components, lookup, warnedUnknown]);
+
   return (
     <div className={inflight ? "agent-md agent-md--inflight" : "agent-md"}>
       <ReactMarkdown
@@ -171,7 +194,7 @@ export function AgentMarkdown({
           rehypeKatex,
           [rehypePrism, { ignoreMissing: true }],
         ]}
-        components={components}
+        components={componentsWithChips}
       >
         {content}
       </ReactMarkdown>

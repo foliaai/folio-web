@@ -46,6 +46,7 @@ import type {
   ChatPhase,
   ContextStatusReport,
 } from "@/lib/chat-types";
+import { knowledgeDraftKey, saveDraft } from "@/lib/composerDraft";
 
 const PAGE_SIZE = 50;
 const TITLE_POLL_DELAYS_MS = [1500, 4000, 9000];
@@ -154,8 +155,6 @@ export interface SendOptions {
   skipRetrieval?: boolean;
   /** 是否启用智能路由规划（LLM₁）；未传则读取偏好设置 */
   enableRoutePlan?: boolean;
-  /** Slash 显式召唤的技能名列表（后端注入当轮 user turn，非 system prompt） */
-  forcedSkillNames?: string[];
   /**
    * Cursor 式 @ 内联引用（软引用，可多个，文件/目录混选）。
    * 后端解析为「引用资料」块（小文件全量注入 / 大文件与目录仅提示 document_id），不锁死 scope。
@@ -1228,6 +1227,8 @@ export function useKnowledgeChat(
   const deleteActive = useCallback(async () => {
     if (!activeSessionId || !knowledgeBaseId) return;
     await deleteChatSession(activeSessionId);
+    // 会话没了，它名下没发出去的草稿一并清掉
+    saveDraft(knowledgeDraftKey(activeSessionId), "");
     const remaining = sessions.filter((s) => s.session_id !== activeSessionId);
     setSessions(remaining);
     if (remaining.length > 0) {
@@ -1382,9 +1383,6 @@ export function useKnowledgeChat(
           ? opts.enableRoutePlan
           : getSettingsEnableRoutePlan();
       payload.enable_route_plan = effectiveEnableRoutePlan;
-      if (opts.forcedSkillNames && opts.forcedSkillNames.length > 0) {
-        payload.forced_skill_names = opts.forcedSkillNames;
-      }
       // Cursor 式 @ 内联引用：软引用，可多个，透传给后端解析为引用块
       if (opts.mentions && opts.mentions.length > 0) {
         payload.mentions = opts.mentions;

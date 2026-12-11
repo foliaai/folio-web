@@ -13,10 +13,10 @@
 import {
   AlignJustify,
   AlertTriangle,
-  FileText,
   Image as ImageIcon,
   Table as TableIcon,
 } from "lucide-react";
+import { FileIcon } from "@/components/ui/FileIcon";
 import {
   type ComponentType,
   type RefObject,
@@ -402,12 +402,14 @@ export function CitationChip({
   }, [cancelScheduledClose, chipId]);
 
   const hasFullMeta = Boolean(citation?.file_id || citation?.file_name);
-  const ChunkIcon =
-    (citation?.chunk_type && CHUNK_TYPE_ICON[citation.chunk_type]) || FileText;
   const typeLabel =
     (citation?.chunk_type && CHUNK_TYPE_LABEL[citation.chunk_type]) || "片段";
 
   const fileName = citation?.file_name || "未知文件";
+  // 片段类型是表格 / 图片 / 文本时标片段类型；类型不明的标这篇文档的文件图标（ZCode 的那一套）
+  const TypeIcon = citation?.chunk_type
+    ? CHUNK_TYPE_ICON[citation.chunk_type]
+    : undefined;
   const pageText =
     typeof citation?.page_index === "number"
       ? `p.${citation.page_index + 1}`
@@ -448,7 +450,11 @@ export function CitationChip({
           >
             <div className="shrink-0 space-y-0.5 border-b border-gray-100 pb-2">
               <div className="flex items-center gap-1.5 text-[11px] text-blue-700">
-                <ChunkIcon className="h-3 w-3 shrink-0" />
+                {TypeIcon ? (
+                  <TypeIcon className="h-3 w-3 shrink-0" />
+                ) : (
+                  <FileIcon name={fileName} className="h-3 w-3 shrink-0" />
+                )}
                 <span className="font-medium">{typeLabel}</span>
               </div>
               <div className="truncate text-[12px] font-medium leading-snug text-foreground">
@@ -501,7 +507,11 @@ export function CitationChip({
         )}
         title={hasFullMeta ? "点击打开原文档" : "引用片段（无法跳转）"}
       >
-        <ChunkIcon className="h-3 w-3" />
+        {TypeIcon ? (
+          <TypeIcon className="h-3 w-3" />
+        ) : (
+          <FileIcon name={fileName} className="h-3 w-3" />
+        )}
         <span>{index}</span>
       </button>
       {popoverEl}

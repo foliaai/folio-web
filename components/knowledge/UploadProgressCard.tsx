@@ -16,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { cn, formatBytes } from "@/lib/utils";
-import { FileIcon } from "@/components/knowledge/FileIcon";
+import { FileIcon } from "@/components/ui/FileIcon";
 
 export type TaskStatus =
   | "waiting"
@@ -333,7 +333,7 @@ export function UploadProgressCard({
                     className="group relative rounded-lg border border-gray-100 bg-white p-2.5 shadow-sm transition-all hover:border-gray-200"
                   >
                     <div className="flex items-center gap-2.5">
-                      <FileIcon fileName={task.fileName} className="h-4 w-4 shrink-0" />
+                      <FileIcon name={task.fileName} className="h-4 w-4 shrink-0" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate text-xs font-medium text-foreground">

@@ -6,13 +6,21 @@
  * 呈现逻辑与视觉对齐 KnowledgeChatPanel 的对话区：
  * - 布局：图标栏(lg+) + 可折叠历史面板（默认隐藏）+ 顶栏（标题双击重命名 +
  *   状态胶囊 + 消息计数）
- * - 轮次：用户右对齐浅色气泡（hover 复制）+ 助手通栏（身份头 → 推理轨道 →
- *   正文 → 底部操作栏），轮次间细分隔线
- * - 推理轨道（AgentTraceTimeline）：思考与工具调用按发生顺序交错成一条 DSH
- *   折叠流（多轮 loop 的每段思考跟在触发它的工具之后），
- *   推理阶段自动展开、正文开始自动折叠，用户手动操作后本 turn 内尊重用户
+ * - 轮次：用户右对齐浅色气泡（hover 复制）+ 助手通栏（身份头 → 按发生顺序的
+ *   推理轨道与文字 → 底部操作栏），轮次之间只留空隙、不画分隔线
+ * - 推理轨道（AgentTraceBlock）：思考与普通工具调用按发生顺序交错成 DSH 折叠流
+ *   （多轮 loop 的每段思考跟在触发它的工具之后）；助手在调用工具之前 / 之间
+ *   说的话是过程旁白，画在它后面的那段轨道之上，最终回答在最后（lib/agent-flow.ts）。
+ *   推理阶段自动展开、最终回答开始自动折叠，用户手动操作后本 turn 内尊重用户
+ * - 子 agent（SubagentRow）：单独一行露在轨道外面、永远不折叠（用了子 agent 就
+ *   得让用户看见）；它的步骤和回答默认收起，点开才看
  * - 模型选择：UnifiedModelPicker（与知识库共用同一组件与档位记忆）
- * - 移动端：≤lg 走移动抽屉；composer 下沿保留「会话」入口
+ * - 输入框左下角只有一个加号（ComposerPlusMenu）：附件 / 文件 / 技能 / MCP / 功能都在它的菜单里
+ * - 「@」引用工作区文件：输入框里打 @ 弹文件菜单，工作区的行上右键「添加到聊天」（触屏是行尾的「⋯」），
+ *   桌面上还能把行拖进输入框；选中项以引用写进消息（[@名字](file://…) / [@组名](folder://…)）。
+ *   文件图标全站只有一套（components/ui/FileIcon + lib/fileTypeIcon.ts，与知识库、ZCode 同一套图）：
+ *   工作区行、对话里的引用、菜单、附件都从那里取
+ * - 移动端：≤lg 走移动抽屉；「工作区」「历史会话」入口在加号菜单的「功能」里
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -20,6 +28,7 @@ import {
   AlertCircle,
   ArrowUp,
   ArrowUpRight,
+  AtSign,
   BookOpen,
   Check,
   ChevronDown,
@@ -30,6 +39,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileText,
   FolderOpen,
   Globe,
@@ -37,13 +47,15 @@ import {
   ImageIcon,
   List,
   Loader2,
-  MessageSquarePlus,
   Paperclip,
+  Plug,
   RotateCw,
   Share2,
+  Sparkles,
   SquareTerminal,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
   X,
 } from "lucide-react";
 
@@ -59,6 +71,23 @@ import {
 } from "@/components/agent/AgentSessionSidebar";
 import { AgentMarkdown } from "@/components/agent/AgentMarkdown";
 import { PdfPages } from "@/components/agent/PdfPages";
+import { CitationSources } from "@/components/agent/CitationSources";
+import { mascotPhaseOf, SubagentMascot, SubagentMascotDefs } from "@/components/agent/subagent/SubagentMascot";
+import { questionFallbackOf, SubagentRow } from "@/components/agent/subagent/SubagentRow";
+import {
+  subagentStepTitle,
+  type SubagentToolTextHelpers,
+} from "@/components/agent/subagent/SubagentSteps";
+import {
+  currentRunningStep,
+  sessionSubagentCitations,
+  subagentElapsedText,
+  subagentMoodOf,
+  subagentStatusText,
+  turnSubagentCitations,
+  type RunningSubagentItem,
+} from "@/lib/agent-subagent";
+import type { Citation } from "@/lib/chat-types";
 import { CitationPreviewMarkdown } from "@/components/knowledge/CitationPreviewMarkdown";
 import {
   deleteAgentAttachment,
@@ -73,14 +102,61 @@ import {
   type AgentWorkspaceFile,
 } from "@/lib/api/agent-chat";
 import { useAgentChat } from "@/lib/hooks/useAgentChat";
+import {
+  AgentComposer,
+  type AgentComposerHandle,
+} from "@/components/agent/composer/AgentComposer";
+import { copyWithMentions, MentionText, selectWholeOnTripleClick } from "@/components/agent/MentionText";
+import { useSlashCommandMenu } from "@/components/agent/slash/SlashCommandMenu";
+import { pickMentionOf, type SlashItem } from "@/components/agent/slash/slashCommand";
+import { useSlashCatalog } from "@/components/agent/slash/useSlashCatalog";
+import {
+  ComposerPlusMenu,
+  PlusMenuHint,
+  type PlusMenuSection,
+} from "@/components/agent/plus/ComposerPlusMenu";
+import { FileIcon } from "@/components/ui/FileIcon";
+import { FolderGlyph } from "@/components/ui/FolderGlyph";
+import { fileExt } from "@/lib/fileTypeIcon";
+import {
+  ContextMenu,
+  ContextMenuTriggerButton,
+  isContextMenuKey,
+  useContextMenu,
+  type ContextMenuItem,
+} from "@/components/ui/ContextMenu";
+import { useAtFileMenu } from "@/components/agent/at/AtFileMenu";
+import {
+  PLUS_MENU_FILE_LIMIT,
+  atMentionOf,
+  buildAtItems,
+  fileStateLabel,
+  groupOf,
+  unavailableReason,
+  WORKSPACE_GROUPS,
+  type AtItem,
+  type WorkspaceGroupKey,
+} from "@/components/agent/at/atFiles";
+import { useMentionableFiles } from "@/components/agent/at/useMentionableFiles";
+import {
+  groupAtItem,
+  isWorkspaceDrag,
+  setWorkspaceDrag,
+  workspaceDragItem,
+} from "@/components/agent/at/workspaceDrag";
+import { hasQuestionText } from "@/lib/mentions";
+import { agentDraftKey, draftScopeOf } from "@/lib/composerDraft";
+import { flowBlocksOf } from "@/lib/agent-flow";
 import type {
   AgentAttachmentMeta,
+  AgentSegment,
   AgentToolCall,
   UiAgentMessage,
 } from "@/lib/agent-chat-types";
 import { BrandAvatar } from "@/components/ui/BrandAvatar";
 import { ContextRing } from "@/components/ui/ContextRing";
-import { cn } from "@/lib/utils";
+import { formatMcpToolName } from "@/lib/mcp-tool-name";
+import { cn, humanSize } from "@/lib/utils";
 
 /** 对话主内容最大宽度，居中排版（与 KnowledgeChatPanel 一致的阅读列宽） */
 const CHAT_CONTENT_CLASS = "mx-auto w-full max-w-[880px]";
@@ -228,6 +304,12 @@ function getToolFriendlyName(name: string): string {
       return "联网搜索";
     case "kb_retrieval":
       return "知识库检索";
+    // 子 agent 的两个工具：对话里不出现名字（它单独一行，只有吉祥物和它自己的话），
+    // 也不进推理轨道；这里只是别处按名字查文案时的兜底
+    case "ask_knowledge_agent":
+      return "知识子 agent";
+    case "ask_research_agent":
+      return "调研子 agent";
     case "code_execute":
       return "运行代码";
     case "list_workspace_files":
@@ -236,12 +318,17 @@ function getToolFriendlyName(name: string): string {
       return "读取附件";
     case "understand_image":
       return "理解图片";
+    // 模型自己加载消息里引用的技能（[$名字](skill://…)）：时间线上多这一步
+    case "skill_view":
+      return "加载技能";
     default:
-      return name;
+      // 外部工具（mcp_<服务>__<工具>）显示成「服务 · 工具」
+      return formatMcpToolName(name) ?? name;
   }
 }
 
 function getToolIcon(name: string) {
+  if (name.startsWith("mcp_")) return Plug;
   switch (name) {
     case "web_search":
       return Globe;
@@ -256,6 +343,8 @@ function getToolIcon(name: string) {
       return FileText;
     case "understand_image":
       return ImageIcon;
+    case "skill_view":
+      return Sparkles;
     default:
       return SquareTerminal;
   }
@@ -274,6 +363,10 @@ function extractToolSummary(tc: AgentToolCall): string {
       if (tc.name === "understand_image") {
         const q = typeof parsed.question === "string" ? parsed.question.trim() : "";
         return (q && q.length > 40 ? `${q.slice(0, 40)}…` : q) || "整体描述图片";
+      }
+      if (tc.name === "skill_view") {
+        const name = typeof parsed.name === "string" ? parsed.name.trim() : "";
+        return name || "加载技能";
       }
       for (const key of ["query", "q", "code", "knowledge_base", "language"]) {
         const val = parsed[key];
@@ -491,8 +584,25 @@ function TraceToolRow({ tc }: { tc: AgentToolCall }) {
 }
 
 // ---------------------------------------------------------------------------
-// 推理轨道：整轮思考 + 工具调用合并成一条 DSH 折叠流（对齐知识库 TraceTimeline）
+// 推理轨道：连续的思考 + 普通工具调用合并成一段 DSH 折叠流（对齐知识库 TraceTimeline）
+// 子 agent 不在轨道里：单独成行、永远露在外面（ChatTurnBlock 里按块渲染）
 // ---------------------------------------------------------------------------
+
+/**
+ * 子 agent 行里"首页自己的工具"（调研子 agent 的 web_search 等）的文案函数。
+ * subagent 目录不从 AgentChatPanel import（避免循环引用），由这里传进去。
+ */
+const SUBAGENT_TEXT_HELPERS: SubagentToolTextHelpers = {
+  getHomeToolName: getToolFriendlyName,
+  getHomeToolIcon: getToolIcon,
+  getHomeToolSummary: (name, args) =>
+    extractToolSummary({
+      id: "",
+      name,
+      argsText: args ? JSON.stringify(args) : "",
+      status: "done",
+    }),
+};
 
 function traceSummaryLabel(
   thinkingMs: number,
@@ -517,14 +627,31 @@ function traceSummaryLabel(
   return parts.join(" · ");
 }
 
-function AgentTraceTimeline({
+/**
+ * 一段推理轨道：一轮里连续的思考 / 普通工具调用（文字消息和子 agent 行会把一轮
+ * 隔成几段，见 lib/agent-flow.ts）。折叠头 + 展开后的平铺步骤列表。
+ *
+ * 进行中且是本轮最后一段时才跟着流式变化：正文一来、或它后面又有了别的段，
+ * 就自动折叠；用户手动点过就不再自动改（本段内）。
+ */
+function AgentTraceBlock({
   message,
   inflight,
+  segments,
+  isLast,
+  first,
 }: {
   message: UiAgentMessage;
   inflight: boolean;
+  /** 这一段轨道包含的段（只有思考 / 工具） */
+  segments: AgentSegment[];
+  /** 是不是本轮最后一段（它后面还没有文字） */
+  isLast: boolean;
+  /** 是不是本轮第一段（整轮的思考耗时只对它有意义） */
+  first: boolean;
 }) {
-  const [open, setOpen] = useState(inflight);
+  const active = inflight && isLast;
+  const [open, setOpen] = useState(active);
   // 用户是否手动点击过折叠按钮：一旦点击，本 turn 内不再被自动 effect 覆盖
   const userToggled = useRef(false);
   const prevInflight = useRef(inflight);
@@ -541,29 +668,28 @@ function AgentTraceTimeline({
 
     if (!inflight) return;
     if (!userToggled.current) {
-      setOpen(!answerStarted);
+      setOpen(isLast && !answerStarted);
     }
-  }, [inflight, answerStarted]);
+  }, [inflight, isLast, answerStarted]);
 
-  // 有序段是唯一渲染来源（流式按帧序拼装 / 回放后端从 items 派生）
-  const segments = message.segments;
   const thinkCount = segments.filter((s) => s.kind === "thinking").length;
-  const hasThink =
-    segments.some((s) => s.kind === "thinking" && s.text) ||
-    (inflight && !message.text && message.toolCalls.length === 0);
-  const hasSteps = hasThink || message.toolCalls.length > 0;
+  const hasThink = segments.some((s) => s.kind === "thinking" && s.text);
+  const tools = segments.flatMap((s) => {
+    const tc = message.toolCalls.find((t) => t.id === (s.kind === "tool" ? s.id : ""));
+    return tc ? [tc] : [];
+  });
+  // 还什么都没收到、但这一段正在进行：也要有折叠头（"正在推理与生成…"）
+  const hasSteps = hasThink || tools.length > 0 || active;
   if (!hasSteps) return null;
 
-  const runningTool = [...message.toolCalls]
-    .reverse()
-    .find((tc) => tc.status === "running");
-  const toolMs = message.toolCalls.reduce((sum, tc) => sum + (tc.timeMs ?? 0), 0);
+  const runningTool = [...tools].reverse().find((tc) => tc.status === "running");
+  const toolMs = tools.reduce((sum, tc) => sum + (tc.timeMs ?? 0), 0);
   const summary = traceSummaryLabel(
-    message.thinkingMs ?? 0,
+    first ? (message.thinkingMs ?? 0) : 0,
     toolMs,
     thinkCount,
-    message.toolCalls.length,
-    inflight,
+    tools.length,
+    active,
     runningTool,
   );
 
@@ -578,7 +704,7 @@ function AgentTraceTimeline({
         }}
       >
         <div className="flex min-w-0 items-center gap-1.5 pr-2">
-          {inflight ? (
+          {active ? (
             <Loader2 className="h-4 w-4 animate-spin text-primary shrink-0" />
           ) : null}
           <span className="truncate font-normal text-sm text-muted-foreground transition-colors">
@@ -596,14 +722,14 @@ function AgentTraceTimeline({
                 <TraceThinkRow
                   key={`think-${i}`}
                   text={seg.text}
-                  inflight={
-                    inflight && i === segments.length - 1 && message.thinkingMs == null && !message.text
-                  }
-                  thinkingMs={thinkCount === 1 ? message.thinkingMs : undefined}
+                  // 这段思考还在写：本轮进行中、它是本段轨道的最后一步、最终回答还没开始
+                  inflight={active && i === segments.length - 1 && message.thinkingMs == null && !message.text}
+                  thinkingMs={first && thinkCount === 1 ? message.thinkingMs : undefined}
                 />
               );
             }
             const tc = message.toolCalls.find((t) => t.id === seg.id);
+            // 这里只有普通工具：子 agent 的调用在分块时就单独拎出去了（lib/agent-flow.ts）
             return tc ? <TraceToolRow key={seg.id} tc={tc} /> : null;
           })}
         </div>
@@ -728,90 +854,6 @@ const PREVIEW_TEXT_EXTS = new Set([
   "rb", "go", "rs", "java", "c", "h", "cpp", "hpp", "cs", "php", "sh", "bash",
   "zsh", "sql", "env", "properties", "gradle", "cmake", "make", "lock",
 ]);
-
-function fileExt(name: string): string {
-  const i = name.lastIndexOf(".");
-  return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
-}
-
-/**
- * 文件类型徽标：不同类型不同色块图标（PDF/DOC/PPT/XLS/MD/CSV/JSON/IMG/ZIP/AUD/VID…），
- * 未收录的带扩展名文件用扩展名本身当徽标（灰），无扩展名回退通用文件图标。
- */
-const WORKSPACE_TYPE_BADGES: Record<string, { label: string; cls: string }> = {
-  pdf: { label: "PDF", cls: "bg-red-500" },
-  doc: { label: "DOC", cls: "bg-blue-600" },
-  docx: { label: "DOC", cls: "bg-blue-600" },
-  docm: { label: "DOC", cls: "bg-blue-600" },
-  rtf: { label: "DOC", cls: "bg-blue-600" },
-  odt: { label: "DOC", cls: "bg-blue-600" },
-  ppt: { label: "PPT", cls: "bg-orange-500" },
-  pptx: { label: "PPT", cls: "bg-orange-500" },
-  pps: { label: "PPT", cls: "bg-orange-500" },
-  odp: { label: "PPT", cls: "bg-orange-500" },
-  xls: { label: "XLS", cls: "bg-emerald-600" },
-  xlsx: { label: "XLS", cls: "bg-emerald-600" },
-  xlsm: { label: "XLS", cls: "bg-emerald-600" },
-  ods: { label: "XLS", cls: "bg-emerald-600" },
-  md: { label: "MD", cls: "bg-violet-500" },
-  markdown: { label: "MD", cls: "bg-violet-500" },
-  csv: { label: "CSV", cls: "bg-teal-500" },
-  tsv: { label: "CSV", cls: "bg-teal-500" },
-  json: { label: "JSON", cls: "bg-sky-500" },
-  jsonl: { label: "JSON", cls: "bg-sky-500" },
-  zip: { label: "ZIP", cls: "bg-amber-500" },
-  rar: { label: "ZIP", cls: "bg-amber-500" },
-  "7z": { label: "ZIP", cls: "bg-amber-500" },
-  tar: { label: "ZIP", cls: "bg-amber-500" },
-  gz: { label: "ZIP", cls: "bg-amber-500" },
-  mp3: { label: "AUD", cls: "bg-fuchsia-600" },
-  wav: { label: "AUD", cls: "bg-fuchsia-600" },
-  flac: { label: "AUD", cls: "bg-fuchsia-600" },
-  mp4: { label: "VID", cls: "bg-rose-600" },
-  mov: { label: "VID", cls: "bg-rose-600" },
-  mkv: { label: "VID", cls: "bg-rose-600" },
-  webm: { label: "VID", cls: "bg-rose-600" },
-};
-
-function fileTypeBadge(
-  name: string,
-  kind: "file" | "image",
-  mime?: string | null,
-): { label: string; cls: string } | null {
-  if (kind === "image" || (mime ?? "").startsWith("image/")) {
-    return { label: "IMG", cls: "bg-pink-500" };
-  }
-  const ext = fileExt(name);
-  if (!ext) return null;
-  return WORKSPACE_TYPE_BADGES[ext] ?? { label: ext.toUpperCase().slice(0, 4), cls: "bg-slate-400" };
-}
-
-/** 文件树/标签页通用的类型徽标图标（无类型信息时回退通用文件图标） */
-function FileTypeBadge({
-  name,
-  kind,
-  mime,
-}: {
-  name: string;
-  kind: "file" | "image";
-  mime?: string | null;
-}) {
-  const badge = fileTypeBadge(name, kind, mime);
-  if (!badge) {
-    return <FileText className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />;
-  }
-  return (
-    <span
-      className={cn(
-        "flex h-4 min-w-6 shrink-0 items-center justify-center rounded-[3px] px-1 text-[8px] font-bold leading-none tracking-wider text-white",
-        badge.cls,
-      )}
-      aria-hidden="true"
-    >
-      {badge.label}
-    </span>
-  );
-}
 
 function isPreviewImage(f: AgentWorkspaceFile): boolean {
   if (f.kind === "image") return true;
@@ -1071,7 +1113,7 @@ function FilePreview({
       }
       return (
         <PreviewStateCard
-          icon={<FileText className="h-6 w-6" />}
+          icon={<FileIcon name={file.name} kind={file.kind} mime={file.mime} className="h-6 w-6" />}
           title="该格式暂不支持预览"
           detail={`${file.name} · ${humanSize(file.size)}`}
           actions={
@@ -1137,7 +1179,7 @@ function FilePreview({
     }
     return (
       <PreviewStateCard
-        icon={<FileText className="h-6 w-6" />}
+        icon={<FileIcon name={file.name} kind={file.kind} mime={file.mime} className="h-6 w-6" />}
         title="该格式暂不支持预览"
         detail={`${file.name} · ${humanSize(file.size)}`}
         actions={
@@ -1251,7 +1293,7 @@ function WorkspaceTabStrip({
             {active ? (
               <span className="absolute inset-x-0 top-0 h-[2px] bg-primary" aria-hidden="true" />
             ) : null}
-            <FileTypeBadge name={t.name} kind={t.kind} mime={t.mime} />
+            <FileIcon name={t.name} kind={t.kind} mime={t.mime} className="h-4 w-4 shrink-0" />
             <span className="min-w-0 flex-1 truncate">{t.name}</span>
             <button
               type="button"
@@ -1272,22 +1314,50 @@ function WorkspaceTabStrip({
   );
 }
 
-/** 工作区单个文件行（Cursor Explorer 风格）：点击整行打开预览，hover 出下载/删除 */
+/** 工作区单个文件行（Cursor Explorer 风格）：点击整行打开预览，悬停出下载 / 删除，右键出菜单 */
+/**
+ * 工作区行上的快捷按钮：悬停才可见，但宽度常驻（opacity 切换而非 display），
+ * 避免出现/消失时挤压文件名造成行抖动。
+ * 触屏没有悬停、也没有右键：这组按钮不显示，行尾常显一个「⋯」打开右键菜单（下载、删除都在里面）。
+ */
+const WORKSPACE_ROW_ACTIONS =
+  "hidden shrink-0 items-center gap-0.5 opacity-0 pointer-events-none transition-opacity group-hover/row:opacity-100 group-hover/row:pointer-events-auto [@media(hover:hover)]:flex";
+
+/** 加号菜单的行里放不下的长文件名：留开头和扩展名 */
+function compactFileName(name: string, max = 28): string {
+  if (name.length <= max) return name;
+  const dot = name.lastIndexOf(".");
+  const ext = dot >= 0 ? name.slice(dot) : "";
+  return `${name.slice(0, max - ext.length - 1)}…${ext}`;
+}
+
+/**
+ * 工作区文件行。「添加到聊天」在右键菜单里（做法同 ZCode：行上没有专门的按钮），
+ * 菜单里还有预览、下载、删除。
+ */
 function WorkspaceFileRow({
   file,
   active,
   onOpen,
+  onAddToChat,
   onDeleted,
+  draggable = false,
 }: {
   file: AgentWorkspaceFile;
   active: boolean;
   onOpen: (file: AgentWorkspaceFile) => void;
+  /** 有它右键菜单里才出「添加到聊天」，行也才可以拖进输入框 */
+  onAddToChat?: (item: AtItem) => void;
   onDeleted: (fileId: string) => void;
+  /** 鼠标设备上才开：触屏的长按拖动会和滚动打架 */
+  draggable?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
+  const menu = useContextMenu();
 
   const originLabel = WORKSPACE_ORIGIN_LABEL[file.origin] ?? file.origin;
   const status = workspaceStatusBadge(file);
+  const item: AtItem = { type: "file", key: `file:${file.file_id}`, file };
 
   const handleDownload = () => {
     if (busy) return;
@@ -1303,21 +1373,63 @@ function WorkspaceFileRow({
       .catch(() => setBusy(false));
   };
 
+  const addReason = unavailableReason(file);
+  const menuItems: ContextMenuItem[] = [
+    { id: "open", label: "预览", icon: <Eye className="h-4 w-4" />, onSelect: () => onOpen(file) },
+    ...(onAddToChat
+      ? [
+          {
+            id: "add",
+            label: "添加到聊天",
+            icon: <AtSign className="h-4 w-4" />,
+            disabled: !!addReason,
+            disabledReason: addReason,
+            onSelect: () => onAddToChat(item),
+          },
+        ]
+      : []),
+    { id: "download", label: "下载原始文件", icon: <Download className="h-4 w-4" />, disabled: busy, onSelect: handleDownload },
+    {
+      id: "delete",
+      label: "从工作区删除",
+      icon: <Trash2 className="h-4 w-4" />,
+      danger: true,
+      separatorBefore: true,
+      disabled: busy,
+      onSelect: handleDelete,
+    },
+  ];
+  const MENU_LABEL = "文件操作";
+  const MENU_TESTID = "workspace-file-menu";
+
   return (
     <div
       className={cn(
         "group/row rounded-md hover:bg-gray-200/40",
         active && "bg-primary/10",
       )}
+      draggable={draggable && !!onAddToChat}
+      onDragStart={(e) => {
+        if (!onAddToChat) return;
+        e.stopPropagation();
+        setWorkspaceDrag(e, item);
+      }}
+      onContextMenu={(e) => menu.openAtPoint(e, menuItems, MENU_LABEL, MENU_TESTID)}
     >
       <div className="flex items-center gap-1 px-1.5 py-1">
         <button
           type="button"
           onClick={() => onOpen(file)}
+          // 键盘：行上按菜单键 / Shift+F10 打开右键菜单
+          onKeyDown={(e) => {
+            if (!isContextMenuKey(e)) return;
+            e.preventDefault();
+            menu.openAtElement(e.currentTarget, menuItems, MENU_LABEL, MENU_TESTID);
+          }}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded text-left"
           title={`预览 ${file.name}`}
         >
-          <FileTypeBadge name={file.name} kind={file.kind} mime={file.mime} />
+          <FileIcon name={file.name} kind={file.kind} mime={file.mime} className="h-4 w-4 shrink-0" />
           <span
             className={cn(
               "truncate text-xs text-foreground/85",
@@ -1338,14 +1450,12 @@ function WorkspaceFileRow({
           ) : null}
           <span className="shrink-0 text-[10px] text-muted-faint">{humanSize(file.size)}</span>
         </button>
-        {/* Cursor Explorer 风格：操作按钮 hover 才可见，但宽度常驻（opacity 切换
-            而非 display），避免出现/消失时挤压文件名造成行抖动 */}
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 pointer-events-none transition-opacity group-hover/row:opacity-100 group-hover/row:pointer-events-auto">
+        <div className={WORKSPACE_ROW_ACTIONS}>
           <button
             type="button"
             onClick={handleDownload}
             disabled={busy}
-            className="flex h-5 w-5 items-center justify-center rounded text-muted-subtle transition-colors hover:bg-gray-300/50 hover:text-foreground disabled:opacity-40 cursor-pointer"
+            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-muted-subtle transition-colors hover:bg-gray-300/50 hover:text-foreground disabled:opacity-40"
             title="下载原始文件"
             aria-label={`下载 ${file.name}`}
           >
@@ -1359,57 +1469,113 @@ function WorkspaceFileRow({
             type="button"
             onClick={handleDelete}
             disabled={busy}
-            className="flex h-5 w-5 items-center justify-center rounded text-muted-subtle transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 cursor-pointer"
+            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-muted-subtle transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40"
             title="从工作区删除"
             aria-label={`删除 ${file.name}`}
           >
             <X className="h-3 w-3" aria-hidden="true" />
           </button>
         </div>
+        <ContextMenuTriggerButton
+          label={file.name}
+          testId="workspace-row-more"
+          onClick={(el) => menu.openAtElement(el, menuItems, MENU_LABEL, MENU_TESTID)}
+        />
       </div>
+      {menu.menuProps ? <ContextMenu {...menu.menuProps} /> : null}
     </div>
   );
 }
 
+/** 行级回调：桌面侧板与移动抽屉共用 */
+interface WorkspaceRowProps {
+  onOpen: (file: AgentWorkspaceFile) => void;
+  activeFileId?: string | null;
+  onFileDeleted: (fileId: string) => void;
+  onRefresh: () => void;
+  /** 把一个文件 / 分组以引用追加到输入框末尾；没有它右键菜单里就不出「添加到聊天」，行也不能拖 */
+  onAddToChat?: (item: AtItem) => void;
+  /** 鼠标设备上才开：行和分组标题可以拖进输入框 */
+  draggable?: boolean;
+}
+
 /**
  * 工作区文件分组（Cursor Explorer 文件夹语义）：按来源折叠分组。
- * 「目标产出物」等更细分类待二期 files_out 语义（deliverable 标记）落地后
- * 作为新分组接入——分组渲染按数据驱动，届时零 UI 改动。
+ * 分组就是工作区的「文件夹」：标题行可以整组添加到聊天（引用写 folder://分组标识，
+ * 服务端展开成组内全部文件）。「目标产出物」等更细分类待二期 files_out 语义
+ * （deliverable 标记）落地后作为新分组接入——分组渲染按数据驱动，届时零 UI 改动。
+ * 标题行的右键菜单：添加到聊天、展开 / 收起。
  */
 function WorkspaceFolder({
-  label,
+  group,
   files,
   rowProps,
 }: {
-  label: string;
+  group: WorkspaceGroupKey;
   files: AgentWorkspaceFile[];
-  rowProps: {
-    onOpen: (file: AgentWorkspaceFile) => void;
-    activeFileId?: string | null;
-    onFileDeleted: (fileId: string) => void;
-    onRefresh: () => void;
-  };
+  rowProps: WorkspaceRowProps;
 }) {
   const [open, setOpen] = useState(true);
+  const menu = useContextMenu();
   if (files.length === 0) return null;
-  const { onOpen, activeFileId, onFileDeleted, onRefresh } = rowProps;
+  const { onOpen, activeFileId, onFileDeleted, onRefresh, onAddToChat, draggable } = rowProps;
+  const label = WORKSPACE_GROUPS.find((g) => g.key === group)?.label ?? group;
+  const item = groupAtItem(files, group);
+  const addItem: ContextMenuItem | null =
+    onAddToChat && item
+      ? { id: "add", label: "添加到聊天", icon: <AtSign className="h-4 w-4" />, onSelect: () => onAddToChat(item) }
+      : null;
+  const menuItems: ContextMenuItem[] = [
+    ...(addItem ? [addItem] : []),
+    {
+      id: "toggle",
+      label: open ? "收起" : "展开",
+      icon: open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />,
+      separatorBefore: !!addItem,
+      onSelect: () => setOpen((v) => !v),
+    },
+  ];
+  const MENU_LABEL = "分组操作";
+  const MENU_TESTID = "workspace-group-menu";
+
   return (
     <div>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full cursor-pointer select-none items-center gap-1 rounded-md px-1.5 py-1 text-xs text-foreground/80 transition-colors hover:bg-gray-200/40"
-        aria-expanded={open}
+      <div
+        className="group/row flex items-center rounded-md hover:bg-gray-200/40"
+        draggable={!!draggable && !!addItem}
+        onDragStart={(e) => {
+          if (!onAddToChat || !item) return;
+          e.stopPropagation();
+          setWorkspaceDrag(e, item);
+        }}
+        onContextMenu={(e) => menu.openAtPoint(e, menuItems, MENU_LABEL, MENU_TESTID)}
       >
-        {open ? (
-          <ChevronDown className="h-3 w-3 shrink-0 text-muted-faint" aria-hidden="true" />
-        ) : (
-          <ChevronRight className="h-3 w-3 shrink-0 text-muted-faint" aria-hidden="true" />
-        )}
-        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
-        <span className="truncate font-medium">{label}</span>
-        <span className="shrink-0 text-[10px] text-muted-faint">{files.length}</span>
-      </button>
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          onKeyDown={(e) => {
+            if (!isContextMenuKey(e)) return;
+            e.preventDefault();
+            menu.openAtElement(e.currentTarget, menuItems, MENU_LABEL, MENU_TESTID);
+          }}
+          className="flex min-w-0 flex-1 cursor-pointer select-none items-center gap-1 rounded-md px-1.5 py-1 text-xs text-foreground/80"
+          aria-expanded={open}
+        >
+          {open ? (
+            <ChevronDown className="h-3 w-3 shrink-0 text-muted-faint" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-3 w-3 shrink-0 text-muted-faint" aria-hidden="true" />
+          )}
+          <FolderGlyph className="h-3.5 w-3.5 shrink-0 text-muted" />
+          <span className="truncate font-medium">{label}</span>
+          <span className="shrink-0 text-[10px] text-muted-faint">{files.length}</span>
+        </button>
+        <ContextMenuTriggerButton
+          label={label}
+          testId="workspace-row-more"
+          onClick={(el) => menu.openAtElement(el, menuItems, MENU_LABEL, MENU_TESTID)}
+        />
+      </div>
       {open ? (
         <div className="mt-0.5 space-y-0.5 pl-6">
           {files.map((f) => (
@@ -1418,14 +1584,17 @@ function WorkspaceFolder({
               file={f}
               active={activeFileId === f.file_id}
               onOpen={onOpen}
+              onAddToChat={onAddToChat}
               onDeleted={(fid) => {
                 onFileDeleted(fid);
                 onRefresh();
               }}
+              draggable={draggable}
             />
           ))}
         </div>
       ) : null}
+      {menu.menuProps ? <ContextMenu {...menu.menuProps} /> : null}
     </div>
   );
 }
@@ -1437,14 +1606,25 @@ function WorkspaceFileList({
   onOpen,
   activeFileId,
   onFileDeleted,
+  onAddToChat,
+  draggable = false,
 }: {
   files: AgentWorkspaceFile[] | null;
   onRefresh: () => void;
   onOpen: (file: AgentWorkspaceFile) => void;
   activeFileId?: string | null;
   onFileDeleted?: (fileId: string) => void;
+  onAddToChat?: (item: AtItem) => void;
+  draggable?: boolean;
 }) {
-  const rowProps = { onOpen, activeFileId, onRefresh, onFileDeleted: onFileDeleted ?? (() => {}) };
+  const rowProps: WorkspaceRowProps = {
+    onOpen,
+    activeFileId,
+    onRefresh,
+    onFileDeleted: onFileDeleted ?? (() => {}),
+    onAddToChat,
+    draggable,
+  };
   if (files == null) {
     return (
       <div className="flex items-center gap-2 px-4 py-6 text-xs text-muted">
@@ -1456,14 +1636,20 @@ function WorkspaceFileList({
   if (files.length === 0) {
     return (
       <p className="px-4 py-8 text-center text-xs leading-5 text-muted-subtle">
-        工作区为空——用输入框的「附件」按钮上传文件，上传与执行产物都会汇集在这里。
+        工作区为空——点输入框左下角的加号上传文件，上传与执行产物都会汇集在这里。
       </p>
     );
   }
   return (
     <div className="space-y-1 px-2 pb-4">
-      <WorkspaceFolder label="上传文件" files={files.filter((f) => f.origin !== "agent")} rowProps={rowProps} />
-      <WorkspaceFolder label="agent 执行产物" files={files.filter((f) => f.origin === "agent")} rowProps={rowProps} />
+      {WORKSPACE_GROUPS.map((group) => (
+        <WorkspaceFolder
+          key={group.key}
+          group={group.key}
+          files={files.filter((f) => groupOf(f) === group.key)}
+          rowProps={rowProps}
+        />
+      ))}
     </div>
   );
 }
@@ -1482,12 +1668,17 @@ function WorkspacePanel({
   onClose,
   onCountChange,
   refreshSignal = 0,
+  onAddToChat,
+  draggable = false,
 }: {
   sessionId: string;
   onClose: () => void;
   onCountChange: (count: number) => void;
   /** 附件上传完成/解析结束时自增，驱动本面板主动刷新文件树 */
   refreshSignal?: number;
+  /** 行右键菜单里的「添加到聊天」；没有它菜单里就不出这一项，行也不能拖 */
+  onAddToChat?: (item: AtItem) => void;
+  draggable?: boolean;
 }) {
   const [files, setFiles] = useState<AgentWorkspaceFile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1643,7 +1834,7 @@ function WorkspacePanel({
             <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
               <FolderOpen className="h-6 w-6 text-muted-subtle" aria-hidden="true" />
               <p className="max-w-[230px] text-xs leading-5 text-muted-subtle">
-                工作区为空——用输入框的「附件」按钮上传文件，上传与执行产物都会汇集在这里。
+                工作区为空——点输入框左下角的加号上传文件，上传与执行产物都会汇集在这里。
               </p>
             </div>
           ) : (
@@ -1668,6 +1859,8 @@ function WorkspacePanel({
                 onOpen={openFile}
                 activeFileId={activeTabId}
                 onFileDeleted={handleFileDeleted}
+                onAddToChat={onAddToChat}
+                draggable={draggable}
               />
             </div>
           </div>
@@ -1677,19 +1870,22 @@ function WorkspacePanel({
   );
 }
 
-/** 移动端工作区抽屉（/lg 布局，与会话抽屉同一交互层；点文件进全屏预览） */
+/** 移动端工作区抽屉（/lg 布局，与会话抽屉同一交互层；点文件进全屏预览，「添加到聊天」进输入框） */
 function WorkspaceMobileDrawer({
   sessionId,
   open,
   onClose,
   onCountChange,
   onOpenFile,
+  onAddToChat,
 }: {
   sessionId: string;
   open: boolean;
   onClose: () => void;
   onCountChange: (count: number) => void;
   onOpenFile: (file: AgentWorkspaceFile) => void;
+  /** 行右键菜单里的「添加到聊天」（触屏从行尾的「⋯」打开）；没有它菜单里就不出这一项 */
+  onAddToChat?: (item: AtItem) => void;
 }) {
   const [files, setFiles] = useState<AgentWorkspaceFile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1743,7 +1939,12 @@ function WorkspaceMobileDrawer({
           {error ? (
             <p className="px-4 py-4 text-xs text-red-500">{error}</p>
           ) : (
-            <WorkspaceFileList files={files} onRefresh={refresh} onOpen={onOpenFile} />
+            <WorkspaceFileList
+              files={files}
+              onRefresh={refresh}
+              onOpen={onOpenFile}
+              onAddToChat={onAddToChat}
+            />
           )}
         </div>
       </div>
@@ -1768,10 +1969,6 @@ interface PendingAttachment {
   size: number;
   status: "uploading" | "parsing" | "ready" | "failed";
   error?: string;
-}
-
-function attachmentIcon(kind: "file" | "image") {
-  return kind === "image" ? ImageIcon : FileText;
 }
 
 /** session 平均缓存命中率（token 加权：Σcached/Σinput，非百分比均值） */
@@ -1905,18 +2102,6 @@ function ComposerContextWidget({
   );
 }
 
-function humanSize(size: number): string {
-  if (!Number.isFinite(size) || size <= 0) return "";
-  const units = ["B", "KB", "MB", "GB"];
-  let v = size;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i += 1;
-  }
-  return `${i === 0 ? v.toFixed(0) : v.toFixed(1)}${units[i]}`;
-}
-
 /** 图片附件缩略图（鉴权 fetch → blob URL；点击新开查看，卸载回收） */
 function AttachmentThumb({ fileId, name }: { fileId: string; name: string }) {
   const [url, setUrl] = useState<string | null>(null);
@@ -1942,7 +2127,7 @@ function AttachmentThumb({ fileId, name }: { fileId: string; name: string }) {
   if (failed) {
     return (
       <div
-        className="flex h-20 w-20 items-center justify-center rounded-lg border border-hairline bg-gray-50 text-muted-subtle"
+        className="flex h-20 w-20 items-center justify-center rounded-xl border border-hairline bg-gray-50 text-muted-subtle"
         title={name}
       >
         <ImageIcon className="h-5 w-5" aria-hidden="true" />
@@ -1953,7 +2138,7 @@ function AttachmentThumb({ fileId, name }: { fileId: string; name: string }) {
     <button
       type="button"
       onClick={() => url && window.open(url, "_blank")}
-      className="h-20 w-20 shrink-0 overflow-hidden rounded-lg border border-hairline bg-gray-100 transition-shadow hover:shadow-md cursor-pointer"
+      className="h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-hairline bg-gray-100 transition-shadow hover:shadow-md cursor-pointer"
       title={`查看 ${name}`}
     >
       {url ? (
@@ -1967,10 +2152,12 @@ function AttachmentThumb({ fileId, name }: { fileId: string; name: string }) {
   );
 }
 
-/** 用户消息里的文件附件 chip（点击下载原始文件） */
+/**
+ * 用户消息里的文件附件胶囊（点击下载原始文件）。样式照 ZCode 已发消息里的附件：
+ * 32px 高、无边框、浅底的圆角胶囊，16px 的文件类型图标 + 文件名（中等字重），排在文字气泡上方。
+ */
 function AttachmentFileChip({ attachment }: { attachment: AgentAttachmentMeta }) {
   const [busy, setBusy] = useState(false);
-  const Icon = attachmentIcon(attachment.kind);
   const handleDownload = () => {
     if (busy) return;
     setBusy(true);
@@ -1985,29 +2172,28 @@ function AttachmentFileChip({ attachment }: { attachment: AgentAttachmentMeta })
         window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
       })
       .catch(() => {
-        /* 静默：chip 仍在，可重试 */
+        /* 静默：胶囊仍在，可重试 */
       })
       .finally(() => setBusy(false));
   };
-  const sizeLabel = humanSize(attachment.size ?? 0);
   return (
     <button
       type="button"
       onClick={handleDownload}
-      className="flex max-w-full items-center gap-1.5 rounded-full border border-hairline bg-white px-3 py-1.5 text-xs text-foreground/80 transition-colors hover:border-primary/40 hover:text-primary cursor-pointer"
+      className="flex h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-gray-100 px-3 text-sm font-medium text-foreground transition-colors hover:bg-gray-200/70"
       title={`下载 ${attachment.name}`}
     >
-      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span className="truncate max-w-[180px]">{attachment.name}</span>
-      {sizeLabel ? (
-        <span className="shrink-0 text-muted-subtle">{sizeLabel}</span>
-      ) : null}
-      {busy ? <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" /> : null}
+      {busy ? (
+        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-subtle" aria-hidden="true" />
+      ) : (
+        <FileIcon name={attachment.name} kind={attachment.kind} mime={attachment.mime} className="h-4 w-4 shrink-0" />
+      )}
+      <span className="max-w-[160px] truncate">{attachment.name}</span>
     </button>
   );
 }
 
-/** 用户消息气泡上方的附件展示（图片缩略图 + 文件 chip；发送即时与回放共用） */
+/** 用户消息气泡上方的附件展示（图片缩略图 + 文件胶囊；发送即时与回放共用） */
 function AttachmentBubbleRow({ attachments }: { attachments: AgentAttachmentMeta[] }) {
   const valid = (attachments ?? []).filter((a) => a && a.file_id);
   if (valid.length === 0) return null;
@@ -2041,7 +2227,6 @@ function PendingAttachmentChip({
   item: PendingAttachment;
   onRemove: () => void;
 }) {
-  const Icon = attachmentIcon(item.kind);
   const label =
     item.status === "uploading"
       ? "上传中…"
@@ -2067,7 +2252,7 @@ function PendingAttachmentChip({
       ) : item.status === "failed" ? (
         <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       ) : (
-        <Icon className="h-3.5 w-3.5 shrink-0 text-primary/70" aria-hidden="true" />
+        <FileIcon name={item.name} kind={item.kind} className="h-3.5 w-3.5 shrink-0" />
       )}
       <span className="truncate max-w-[160px]">{item.name}</span>
       <span
@@ -2109,8 +2294,15 @@ function UserBubble({ message }: { message: UiAgentMessage }) {
         </div>
       ) : null}
       <div className="relative max-w-[85%] rounded-[20px_20px_4px_20px] bg-primary/5 px-4 py-2.5 text-[14px] sm:text-[15px] leading-relaxed sm:leading-7 text-foreground sm:px-5 sm:py-3 transition-colors hover:bg-primary/10 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
-        <div className="whitespace-pre-wrap break-words leading-relaxed sm:leading-7">
-          {message.text}
+        {/* 选中的内容里有引用 pill 时，复制出来的是带引用写法的消息文字（粘回输入框还是 pill）；
+            三击选中整条消息（浏览器的三击选区会被 pill 截断） */}
+        <div
+          className="whitespace-pre-wrap break-words leading-relaxed sm:leading-7"
+          onCopy={copyWithMentions}
+          onMouseDown={selectWholeOnTripleClick}
+        >
+          {/* 消息里的引用（技能 / MCP / 工作区文件 / 分组）显示成行内 pill */}
+          <MentionText text={message.text} />
         </div>
       </div>
       <div className="flex h-5 items-center gap-1.5 px-1 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -2132,31 +2324,52 @@ function UserBubble({ message }: { message: UiAgentMessage }) {
   );
 }
 
+/** 助手文字（正文与过程旁白共用一套排版；颜色由外层块决定） */
+const AGENT_MARKDOWN_CLASS =
+  "markdown-body prose prose-sm max-w-none transition-colors duration-500 text-[14px] sm:text-[15px] leading-relaxed sm:leading-7 prose-p:leading-relaxed sm:prose-p:leading-7 prose-li:leading-relaxed sm:prose-li:leading-7 prose-p:my-2 prose-li:my-0.5 prose-headings:font-semibold prose-headings:leading-snug prose-blockquote:leading-relaxed";
+
 function ChatTurnBlock({
   userMessage,
   assistant,
   isLastTurn,
+  sessionCitations,
+  onStopSubagent,
 }: {
-  userMessage: UiAgentMessage;
+  userMessage: UiAgentMessage | null;
   assistant: UiAgentMessage | null;
   isLastTurn: boolean;
+  sessionCitations?: Citation[];
+  onStopSubagent?: (id: string) => void;
 }) {
   const inflight = assistant ? !assistant.done : false;
   const hasAnswer = Boolean(assistant?.text);
+  const isBackgroundFollowup = Boolean(assistant && (!userMessage || assistant.trigger === "subagent"));
+  // 段 → 块：按发生顺序排好（推理轨道、子 agent 行、文字消息各就各位，见 lib/agent-flow.ts）
+  const blocks = useMemo(() => (assistant ? flowBlocksOf(assistant) : []), [assistant]);
+  const lastBlock = blocks[blocks.length - 1];
 
   return (
-    <div className="space-y-4 animate-fadeIn">
-      <UserBubble message={userMessage} />
+    // 轮次之间只留空隙、不画分隔线：非最后一轮底部留 16px（原先分隔线占的位）
+    <div className={cn("space-y-4 animate-fadeIn", !isLastTurn && "mb-4")}>
+      {userMessage ? <UserBubble message={userMessage} /> : null}
 
-      {/* 助手回答：通栏、无外框 */}
+      {/* 助手回答：通栏、无外框。
+          后台唤醒的回复前面没有用户气泡，而正常轮的轮次留白正是气泡撑出来的
+          （气泡上方 pt-1 + 气泡下方 gap-1/h-5/space-y-4/pt-1 共 44px = 48px）；
+          这里把同样的 48px 补上，与上一轮的间距才和正常轮次一致 */}
       {assistant ? (
-        <div className="min-w-0 space-y-3 pt-1">
+        <div className={cn("min-w-0 space-y-3", userMessage ? "pt-1" : "pt-12")}>
           {/* 身份头 */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <BrandAvatar className="h-6 w-6" />
             <span className="text-xs font-medium text-foreground select-none">
               智能体助手
             </span>
+            {isBackgroundFollowup ? (
+              <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10.5px] text-muted-subtle select-none">
+                后台结果已返回
+              </span>
+            ) : null}
             {inflight ? (
               <span className="inline-flex items-center gap-1.5 text-[11px] text-primary-deep font-medium">
                 <Loader2 className="h-3 w-3 animate-spin text-primary" />
@@ -2165,19 +2378,74 @@ function ChatTurnBlock({
             ) : null}
           </div>
 
-          {/* 推理轨道 */}
-          <AgentTraceTimeline message={assistant} inflight={inflight} />
+          {blocks.map((block) => {
+            if (block.kind === "trace") {
+              return (
+                <AgentTraceBlock
+                  key={block.key}
+                  message={assistant}
+                  inflight={inflight}
+                  segments={block.segments}
+                  isLast={block === lastBlock}
+                  first={block.first}
+                />
+              );
+            }
+            // 子 agent：单独一行、永远露在外面（不进轨道、不跟着折叠）；
+            // 它的具体内容默认收起，由 SubagentRow 自己管展开与独立停止
+            if (block.kind === "subagent") {
+              return (
+                <SubagentRow
+                  key={block.key}
+                  tc={block.tc}
+                  onStop={onStopSubagent}
+                  helpers={SUBAGENT_TEXT_HELPERS}
+                />
+              );
+            }
+            // 过程里说的话（调用工具之前 / 之间）：按二级文字弱化显示，不带操作栏。
+            // 流式中它刚出现时还看不出是不是最终回答（按回答样式出），工具一调用再过渡成弱化色
+            if (!block.isAnswer) {
+              return (
+                <div key={block.key} className={cn(AGENT_MARKDOWN_CLASS, "text-muted")}>
+                  <AgentMarkdown content={block.segment.text} citations={block.segment.citations} />
+                </div>
+              );
+            }
+            return (
+              <div key={block.key} className={cn(AGENT_MARKDOWN_CLASS, "text-foreground")}>
+                <AgentMarkdown
+                  content={block.segment.text}
+                  inflight={inflight}
+                  // message.done 没到之前（含唤醒流式期）先用本轮/会话已完成子任务带回的引用
+                  citations={
+                    assistant.citations ??
+                    turnSubagentCitations(assistant) ??
+                    (inflight ? sessionCitations : undefined)
+                  }
+                />
+                {/* 兜底参考来源：正文里没有 [cN] 但本轮带回了引用时平铺列出 */}
+                <CitationSources content={block.segment.text} citations={assistant.citations} />
+              </div>
+            );
+          })}
 
-          {/* 正文 */}
-          {hasAnswer ? (
-            <div className="markdown-body prose prose-sm max-w-none text-foreground text-[14px] sm:text-[15px] leading-relaxed sm:leading-7 prose-p:leading-relaxed sm:prose-p:leading-7 prose-li:leading-relaxed sm:prose-li:leading-7 prose-p:my-2 prose-li:my-0.5 prose-headings:font-semibold prose-headings:leading-snug prose-blockquote:leading-relaxed">
-              <AgentMarkdown content={assistant.text} inflight={inflight} />
-            </div>
-          ) : inflight && assistant.segments.length === 0 ? (
-            <div className="flex items-center gap-2 py-1.5 text-sm text-muted-subtle">
-              <Loader2 className="h-4 w-4 animate-spin text-primary" />
-              <span className="font-medium">正在思考…</span>
-            </div>
+          {/* 还一个段都没收到：轨道占位头 + 正在思考 */}
+          {blocks.length === 0 && inflight ? (
+            <>
+              <AgentTraceBlock
+                key="trace-pending"
+                message={assistant}
+                inflight={inflight}
+                segments={[]}
+                isLast
+                first
+              />
+              <div className="flex items-center gap-2 py-1.5 text-sm text-muted-subtle">
+                <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                <span className="font-medium">正在思考…</span>
+              </div>
+            </>
           ) : null}
 
           {/* 底部：从左到右 = 操作栏 → token 数量（左对齐，不留右推空位） */}
@@ -2187,11 +2455,6 @@ function ChatTurnBlock({
             </div>
           ) : null}
         </div>
-      ) : null}
-
-      {/* 轮次间微弱分隔线（仅非最后一轮） */}
-      {!isLastTurn ? (
-        <div className="my-6 h-px bg-hairline/60" aria-hidden="true" />
       ) : null}
     </div>
   );
@@ -2277,6 +2540,168 @@ function WelcomeGuide({ onSelectPrompt }: { onSelectPrompt: (p: string) => void 
 }
 
 // ---------------------------------------------------------------------------
+// 输入框上方居中的后台任务胶囊（对标 ZCode 的 activity capsule）
+//
+// 不是通栏的框：一个小胶囊悬浮在输入框卡片上方居中——里面是子 agent 的吉祥物
+// （多个则叠放，最多 3 个）+「后台处理中」+ 灰色小数字。点开才向上弹出任务浮层，
+// 每个任务是一行没有边框的条目：吉祥物 + 任务，第二行是已用时 · 当前动作，右侧「停止」。
+// 点条目跳回对话里对应的那一行；全部结束后胶囊自己消失。
+// ---------------------------------------------------------------------------
+
+function BackgroundTasksCapsule({
+  items,
+  onJump,
+  onStop,
+}: {
+  items: RunningSubagentItem[];
+  onJump: (id: string) => void;
+  onStop: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const empty = items.length === 0;
+
+  // 已用时每秒走一次（只在有后台任务时走）
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (empty) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [empty]);
+
+  // 浮层：点外面或按 Esc 关闭
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  if (empty) return null;
+
+  const rows = items.map(({ tc, state }) => {
+    const runningStep = currentRunningStep(state);
+    const summary = runningStep
+      ? subagentStepTitle(runningStep, state.kind, SUBAGENT_TEXT_HELPERS)
+      : undefined;
+    return {
+      tc,
+      state,
+      // 实测 subagent.started 帧里的 task 可能是空串（发出时工具参数还没到），与行上一样退回工具参数
+      question: state.question || questionFallbackOf(tc),
+      statusText: subagentStatusText(state, summary),
+      elapsed: subagentElapsedText(state, now),
+    };
+  });
+  const only = rows.length === 1 ? rows[0] : null;
+  const hint = only
+    ? `${only.question ? `${only.question} · ` : ""}${only.statusText}`
+    : `${rows.length} 个后台任务`;
+
+  return (
+    <div className="flex justify-center pb-2">
+      <div ref={rootRef} className="relative">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          aria-label={hint}
+          title={hint}
+          data-testid="background-tasks-capsule"
+          className={cn(
+            "inline-flex h-8 max-w-64 cursor-pointer items-center gap-2 rounded-full border border-hairline bg-white/95 pl-2 pr-3 text-xs shadow-md backdrop-blur-sm transition-all hover:border-primary/40",
+            open && "border-primary/40",
+          )}
+        >
+          <span className="relative flex shrink-0 items-center -space-x-2" aria-hidden="true">
+            {/* 叠放时每个球带一圈贴着轮廓的白边把相邻的球分开（单个不带，与行上一致） */}
+            {items.slice(0, 3).map(({ tc, state }, i) => (
+              <span key={tc.id} className="relative" style={{ zIndex: items.length - i }}>
+                <SubagentMascot
+                  kind={state.kind}
+                  mood={subagentMoodOf(state)}
+                  size={22}
+                  phase={mascotPhaseOf(tc.id)}
+                  outline={items.length > 1 ? "#fff" : undefined}
+                />
+              </span>
+            ))}
+          </span>
+          <span className="shrink-0 font-medium text-foreground/85">后台处理中</span>
+          <span className="shrink-0 tabular-nums text-muted-subtle">{rows.length}</span>
+        </button>
+
+        {open ? (
+          <div
+            role="dialog"
+            aria-label="后台任务"
+            data-testid="background-tasks-popover"
+            className="absolute bottom-full left-1/2 z-30 mb-2 w-80 max-w-[calc(100vw-1.5rem)] -translate-x-1/2 origin-bottom animate-in fade-in zoom-in-95 rounded-xl border border-hairline bg-white p-2 shadow-xl duration-150"
+          >
+            <ul className="space-y-0.5">
+              {rows.map(({ tc, state, question, statusText, elapsed }) => (
+                <li
+                  key={tc.id}
+                  data-background-task-id={tc.id}
+                  className="group relative flex min-w-0 items-start gap-2 rounded-lg px-2 py-2 transition-colors hover:bg-gray-50"
+                >
+                  <button
+                    type="button"
+                    aria-label="查看这个后台任务"
+                    onClick={() => {
+                      setOpen(false);
+                      onJump(tc.id);
+                    }}
+                    className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                  />
+                  <span className="pointer-events-none relative z-[1] flex h-6 w-6 shrink-0 items-center justify-center">
+                    <SubagentMascot
+                      kind={state.kind}
+                      mood={subagentMoodOf(state)}
+                      size={22}
+                      phase={mascotPhaseOf(tc.id)}
+                    />
+                  </span>
+                  <div className="pointer-events-none relative z-[1] flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="line-clamp-2 break-words text-[13px] leading-5 text-foreground">
+                      {question || "后台任务"}
+                    </span>
+                    <span className="flex min-w-0 items-center gap-2 text-xs text-muted-subtle">
+                      {elapsed ? <span className="shrink-0 tabular-nums">{elapsed}</span> : null}
+                      <span className="min-w-0 flex-1 truncate">{statusText}</span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onStop(tc.id)}
+                    title="停止该后台任务"
+                    aria-label="停止该后台任务"
+                    className="pointer-events-auto relative z-[2] ml-auto inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-foreground transition-colors hover:bg-gray-100"
+                  >
+                    <CircleStop className="h-3 w-3" aria-hidden="true" />
+                    <span>停止</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // 主面板
 // ---------------------------------------------------------------------------
 
@@ -2284,6 +2709,8 @@ export function AgentChatPanel() {
   const {
     messages,
     busy,
+    preemptable,
+    runningSubagents,
     connection,
     lastError,
     sessions,
@@ -2296,10 +2723,10 @@ export function AgentChatPanel() {
     deleteSession,
     sendMessage,
     stop,
+    stopSubagent,
   } = useAgentChat();
   const { models } = useAgentModels();
 
-  const [input, setInput] = useState("");
   const [modelId, setModelId] = useState<string>("");
   const [thinkingLevel, setThinkingLevel] = useState<string>("");
   const [isAtBottom, setIsAtBottom] = useState(true);
@@ -2308,6 +2735,19 @@ export function AgentChatPanel() {
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([]);
+  // 「/」「@」菜单：光标处的触发词；hasQuestion：输入框里去掉引用后还有没有问题文字
+  // （只有选中的项、没打字不能发送）
+  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [atQuery, setAtQuery] = useState<string | null>(null);
+  const [hasQuestion, setHasQuestion] = useState(false);
+  // 鼠标设备：工作区的行可以拖进输入框（触屏的长按拖动会和滚动打架，不开）
+  const [finePointer] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(hover: hover) and (pointer: fine)").matches,
+  );
+  // 工作区的文件 / 分组正拖在输入框卡片上：盖一层「松开以引用」的提示
+  const [fileDragOver, setFileDragOver] = useState(false);
   const [desktopWorkspaceOpen, setDesktopWorkspaceOpen] = useState(false);
   const [mobileWorkspaceOpen, setMobileWorkspaceOpen] = useState(false);
   const [workspaceCount, setWorkspaceCount] = useState(0);
@@ -2317,8 +2757,11 @@ export function AgentChatPanel() {
   const [mobilePreview, setMobilePreview] = useState<AgentWorkspaceFile | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<AgentComposerHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // 最新的会话 ID（发送失败的回调里要核对会话换没换）
+  const sessionIdRef = useRef<string | null>(sessionId);
+  sessionIdRef.current = sessionId;
   const attachmentSeq = useRef(0);
 
   const currentModel = useMemo(
@@ -2334,7 +2777,9 @@ export function AgentChatPanel() {
     .filter((f) => f.status === "ready" && f.fileId)
     .map((f) => ({ file_id: f.fileId as string, kind: f.kind, name: f.name, size: f.size }));
 
-  // 会话切换即清空待发送附件（旧附件属于旧会话/临时区，24h 未绑定自动回收）；
+  // 会话切换即清空待发送附件（旧附件属于旧会话/临时区，24h 未绑定自动回收）；输入框里的草稿
+  // （含里面选中的技能 / MCP / 文件）按会话各自保存：换了会话，输入框换成那个会话自己的草稿
+  // （AgentComposer 的 draftKey，存取在输入框里）；
   // 工作区面板收起 + 徽标计数随会话刷新；移动端全屏预览一并关闭（文件属于旧会话）
   useEffect(() => {
     setPendingFiles([]);
@@ -2497,15 +2942,132 @@ export function AgentChatPanel() {
     setIsAtBottom(true);
   };
 
+  // ----- 「/」菜单（技能 / MCP，交互学习知识库对话的斜杠菜单） -----
+  const slashCatalog = useSlashCatalog();
+  // 选中项在光标处变成行内 pill（「/」触发词一并删掉），随消息以引用的形式发出；
+  // 「/」菜单与加号菜单选中技能 / MCP 走的是同一件事
+  const pickSlashItem = (item: SlashItem) => {
+    const mention = pickMentionOf(item);
+    if (!mention) return;
+    composerRef.current?.insertPick(mention);
+    setSlashQuery(null);
+  };
+  const slashMenu = useSlashCommandMenu({
+    query: slashQuery,
+    skills: slashCatalog.skills,
+    mcps: slashCatalog.mcps,
+    loading: slashCatalog.loading,
+    onPick: pickSlashItem,
+  });
+  // 菜单打开时清单太旧就在后台刷新（当次仍用旧清单）
+  const { refresh: refreshSlashCatalog } = slashCatalog;
+  useEffect(() => {
+    if (slashMenu.open) refreshSlashCatalog();
+  }, [slashMenu.open, refreshSlashCatalog]);
+
+  // ----- 「@」菜单（工作区的文件与分组，交互与「/」菜单同一套） -----
+  // 清单 = 会话工作区的文件 + 还没进工作区的待发送上传；上传完成 / 解析结束时跟着刷新
+  const mentionable = useMentionableFiles({
+    sessionId,
+    pending: pendingFiles,
+    refreshSignal: workspaceRefreshSignal,
+  });
+  const atItems = useMemo(
+    () => buildAtItems(mentionable.files, atQuery ?? ""),
+    [mentionable.files, atQuery],
+  );
+  // 「@」菜单和加号菜单的「文件」区选中后走同一件事：在光标处换成行内 pill（触发词一并删掉）
+  const pickAtItem = (item: AtItem) => {
+    const mention = atMentionOf(item);
+    if (!mention) return;
+    composerRef.current?.insertPick(mention);
+    setAtQuery(null);
+  };
+  const atMenu = useAtFileMenu({
+    query: atQuery,
+    items: atItems,
+    loading: mentionable.loading,
+    error: mentionable.error,
+    onPick: pickAtItem,
+  });
+  // 菜单打开时在后台刷新工作区清单（当次仍用旧清单）
+  const { refresh: refreshMentionable } = mentionable;
+  useEffect(() => {
+    if (atMenu.open) refreshMentionable();
+  }, [atMenu.open, refreshMentionable]);
+
+  /** 输入框的 keydown：先给「/」菜单，再给「@」菜单（光标前面是 / 就不是 @，两个不会同时开） */
+  const handleMenuKeyDown = (e: React.KeyboardEvent) => {
+    if (slashMenu.handleKeyDown(e)) return;
+    atMenu.handleKeyDown(e);
+  };
+
+  // ----- 工作区「添加到聊天」与拖放 -----
+  // 引用追加到草稿末尾（不看光标在哪：点工作区时焦点在面板里），做法同 ZCode 的「添加到聊天」
+  const addToChat = (item: AtItem) => {
+    const mention = atMentionOf(item);
+    if (!mention) return;
+    composerRef.current?.appendPick(mention);
+    setMobileWorkspaceOpen(false);
+  };
+  const handleComposerDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isWorkspaceDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    setFileDragOver(true);
+  };
+  const handleComposerDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isWorkspaceDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  };
+  const handleComposerDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    // 在卡片内部的子元素之间移动也会触发 dragleave：还在卡片里就不算离开
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+    setFileDragOver(false);
+  };
+  const handleComposerDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isWorkspaceDrag(e)) return;
+    // 不交给浏览器：默认行为会把拖拽的文字（引用写法）插进光标处
+    e.preventDefault();
+    e.stopPropagation();
+    setFileDragOver(false);
+    const item = workspaceDragItem(e);
+    if (item) addToChat(item);
+  };
+
   const submit = () => {
-    const text = input.trim();
-    // D2：任一附件还在上传/解析 → 锁定发送（失败附件不携带、不阻塞）
-    if (!text || busy || connection !== "open" || attachmentsLocked) return;
-    sendMessage({
+    // 取编辑器里的最新全文（不依赖 state：键盘发送发生在同一次按键里）。
+    // 选中项已在原位写成引用：[$名字](skill://…) / [@名字](mcp://…) / [@名字](file://…) /
+    // [@名字](folder://…)，发出去的就是这份全文
+    const text = composerRef.current?.getText().trim() ?? "";
+    // D2：任一附件还在上传/解析 → 锁定发送（失败附件不携带、不阻塞）。
+    // 后台结果的自动汇报在输出时不算占用（preemptable）：发言会抢占它
+    if (
+      !hasQuestionText(text) ||
+      (busy && !preemptable) ||
+      connection !== "open" ||
+      attachmentsLocked
+    ) {
+      return;
+    }
+    // 这一条要是没发出去（连接断了、会话没建成），文字放回输入框：不然提示「请重试」时
+    // 已经没东西可重试了。随它一起发的附件也放回来——会话没换过才放：新对话发首条消息时
+    // 会话 ID 会变，那之后按「切换会话清空待发送附件」的规则走
+    const attachmentsToSend = pendingFiles.filter((f) => f.status === "ready" && f.fileId);
+    const sidAtSend = sessionId;
+    composerRef.current?.clear();
+    void sendMessage({
       message: text,
       model: currentModel?.id,
       thinking_level: thinkingLevel || undefined,
       attachments: readyAttachmentMetas.length ? readyAttachmentMetas : undefined,
+    }).then((sent) => {
+      if (sent !== false) return;
+      composerRef.current?.restore(text);
+      if (sessionIdRef.current === sidAtSend && attachmentsToSend.length > 0) {
+        setPendingFiles((prev) => [...prev, ...attachmentsToSend]);
+      }
     });
     // 附件已随 start 帧携带（临时区文件由后端绑定归位），chips 清空；
     // 刷新工作区徽标计数（附件已入区）
@@ -2515,14 +3077,12 @@ export function AgentChatPanel() {
         .then((items) => setWorkspaceCount(items.length))
         .catch(() => {});
     }
-    setInput("");
-    if (textareaRef.current) textareaRef.current.style.height = "auto";
     setIsAtBottom(true);
   };
 
   const sendPrompt = (text: string) => {
-    if (busy || connection !== "open") return;
-    sendMessage({
+    if ((busy && !preemptable) || connection !== "open") return;
+    void sendMessage({
       message: text,
       model: currentModel?.id,
       thinking_level: thinkingLevel || undefined,
@@ -2530,24 +3090,40 @@ export function AgentChatPanel() {
     setIsAtBottom(true);
   };
 
-  // 轮次分组：user 开新轮，其后的一条 assistant 聚合归属该轮
+  const scrollToSubagent = useCallback((callId: string) => {
+    const root = scrollRef.current;
+    if (!root) return;
+    const nodes = root.querySelectorAll<HTMLElement>("[data-subagent-id]");
+    for (const el of nodes) {
+      if (el.dataset.subagentId === callId) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+    }
+  }, []);
+
+  // 轮次分组：user 开新轮，紧随其后的首条 assistant 归属该轮；
+  // 后台子智能体完成后自动唤醒的连续 assistant 独立成块，绝不覆盖上一轮助手回答
   const turns = useMemo(() => {
-    const list: Array<{ user: UiAgentMessage; assistant: UiAgentMessage | null }> = [];
+    const list: Array<{
+      key: string;
+      user: UiAgentMessage | null;
+      assistant: UiAgentMessage | null;
+    }> = [];
     for (const m of messages) {
       if (m.role === "user") {
-        list.push({ user: m, assistant: null });
-      } else if (list.length > 0) {
+        list.push({ key: m.id, user: m, assistant: null });
+      } else if (list.length > 0 && list[list.length - 1].assistant === null) {
         list[list.length - 1].assistant = m;
       } else {
-        // 无 user 前导的 assistant（防御）
-        list.push({
-          user: { id: `u-${m.id}`, role: "user", text: "", toolCalls: [], segments: [], done: true },
-          assistant: m,
-        });
+        list.push({ key: m.id, user: null, assistant: m });
       }
     }
     return list;
   }, [messages]);
+
+  // 会话级已完成子智能体引用：供自动唤醒回复流式期提前渲染 [cN] chip
+  const sessionCitations = useMemo(() => sessionSubagentCitations(messages), [messages]);
 
   const empty = messages.length === 0;
   const connected = connection === "open";
@@ -2560,6 +3136,118 @@ export function AgentChatPanel() {
     }
     setRenaming(false);
   };
+
+  // ----- 加号菜单（左下角这一个入口）：附件 / 技能 / MCP / 功能 -----
+  // 技能与 MCP 和「/」菜单是同一份清单；工作区、历史会话原先是小屏上的两个按钮，
+  // 没有左侧图标栏的断点（<lg）在这里给入口
+  const attachBlocked = !connected || busy;
+  const attachBlockedReason = !connected ? "正在连接服务…" : "回答进行中，结束后可添加";
+  const firstLine = (text: string) => text.split("\n")[0];
+  // 加号菜单的「文件」区：工作区文件与分组的前几项（全部的在「@」菜单里）；没有可列的整段不出
+  const plusFileItems = buildAtItems(mentionable.files, "").slice(0, PLUS_MENU_FILE_LIMIT);
+  const plusSections: PlusMenuSection[] = [
+    {
+      id: "add",
+      title: "添加",
+      items: [
+        {
+          id: "attach",
+          label: "上传附件",
+          description: attachBlocked
+            ? attachBlockedReason
+            : "文档自动解析，数据与图片直接可用",
+          icon: <Paperclip className="h-4 w-4" aria-hidden="true" />,
+          disabled: attachBlocked,
+          disabledReason: attachBlockedReason,
+          keepFocus: true,
+          onSelect: () => fileInputRef.current?.click(),
+        },
+      ],
+    },
+    ...(plusFileItems.length > 0
+      ? [
+          {
+            id: "files",
+            title: "文件",
+            items: plusFileItems.map((item) => {
+              const isFile = item.type === "file";
+              const reason = isFile ? unavailableReason(item.file) : undefined;
+              return {
+                id: item.key,
+                // 菜单行里的名称不收缩：名字太长先截短（留开头和扩展名），说明才不会被挤出去
+                label: compactFileName(isFile ? item.file.name : item.label),
+                description: isFile
+                  ? (fileStateLabel(item.file) ?? humanSize(item.file.size))
+                  : `${item.count} 个文件`,
+                icon: isFile ? (
+                  <FileIcon name={item.file.name} kind={item.file.kind} mime={item.file.mime} className="h-4 w-4" />
+                ) : (
+                  <FolderGlyph className="h-4 w-4 text-primary/70" />
+                ),
+                disabled: !!reason,
+                disabledReason: reason,
+                onSelect: () => pickAtItem(item),
+              };
+            }),
+          } satisfies PlusMenuSection,
+        ]
+      : []),
+    {
+      id: "skills",
+      title: "技能",
+      items: slashCatalog.skills.map((item) => ({
+        id: item.key,
+        label: item.label,
+        description: firstLine(item.description),
+        icon: (
+          <Sparkles className="h-4 w-4 text-primary/70" strokeWidth={1.75} aria-hidden="true" />
+        ),
+        onSelect: () => pickSlashItem(item),
+      })),
+      loading: slashCatalog.loading,
+      emptyText: "暂无可用的技能",
+    },
+    {
+      id: "mcps",
+      title: "MCP",
+      items: slashCatalog.mcps.map(({ service }) => ({
+        id: service.key,
+        label: service.label,
+        description: [service.group, firstLine(service.description)]
+          .filter(Boolean)
+          .join(" · "),
+        icon: <Plug className="h-4 w-4 text-primary/70" strokeWidth={1.75} aria-hidden="true" />,
+        onSelect: () => pickSlashItem(service),
+      })),
+      loading: slashCatalog.loading,
+      emptyText: "暂无可用的 MCP 服务",
+    },
+    // 原先小屏上的两个入口按钮；lg+ 左侧图标栏里已有，整段不出。新对话不在这里
+    {
+      id: "commands",
+      title: "功能",
+      className: "lg:hidden",
+      items: [
+        {
+          id: "workspace",
+          label: "工作区",
+          description: workspaceCount > 0 ? `${workspaceCount} 个文件` : "附件与执行产物",
+          icon: <FolderOpen className="h-4 w-4" aria-hidden="true" />,
+          disabled: !sessionId,
+          disabledReason: "发送首条消息后可用",
+          keepFocus: true,
+          onSelect: () => setMobileWorkspaceOpen(true),
+        },
+        {
+          id: "history",
+          label: "历史会话",
+          icon: <History className="h-4 w-4" aria-hidden="true" />,
+          keepFocus: true,
+          onSelect: () => setSessionsDrawerOpen(true),
+        },
+      ],
+    },
+  ];
 
   return (
     <section className="relative flex h-[calc(100dvh-3.5rem)] overflow-hidden bg-white md:h-screen">
@@ -2606,6 +3294,7 @@ export function AgentChatPanel() {
         onClose={() => setMobileWorkspaceOpen(false)}
         onCountChange={setWorkspaceCount}
         onOpenFile={openMobilePreview}
+        onAddToChat={addToChat}
       />
 
       {/* 移动端文件全屏预览（lg 以下点工作区文件进入；返回即回对话） */}
@@ -2739,14 +3428,20 @@ export function AgentChatPanel() {
               ) : empty ? (
                 <WelcomeGuide onSelectPrompt={sendPrompt} />
               ) : (
-                turns.map((t, i) => (
-                  <ChatTurnBlock
-                    key={t.user.id}
-                    userMessage={t.user}
-                    assistant={t.assistant}
-                    isLastTurn={i === turns.length - 1}
-                  />
-                ))
+                <>
+                  {/* 子 agent 吉祥物的共享渐变 <defs>：页面只挂一次，实例只引用 id */}
+                  <SubagentMascotDefs />
+                  {turns.map((t, i) => (
+                    <ChatTurnBlock
+                      key={t.key}
+                      userMessage={t.user}
+                      assistant={t.assistant}
+                      isLastTurn={i === turns.length - 1}
+                      sessionCitations={sessionCitations}
+                      onStopSubagent={stopSubagent}
+                    />
+                  ))}
+                </>
               )}
             </div>
           </div>
@@ -2796,7 +3491,36 @@ export function AgentChatPanel() {
               </div>
             ) : null}
 
-            <div className="rounded-2xl border border-hairline bg-white shadow-[0_2px_8px_rgba(0,0,0,0.04)] transition-all hover:border-gray-300/80 focus-within:border-primary focus-within:shadow-[0_4px_12px_rgba(0,0,0,0.06)] focus-within:ring-2 focus-within:ring-primary/15">
+            {/* 后台任务胶囊：悬浮在输入框卡片上方居中（有后台任务才出现） */}
+            <BackgroundTasksCapsule
+              items={runningSubagents}
+              onJump={scrollToSubagent}
+              onStop={stopSubagent}
+            />
+
+            {/* 输入框卡片：工作区的文件 / 分组可以拖到它上面（松开变成行内引用） */}
+            <div
+              className={cn(
+                "relative rounded-2xl border border-hairline bg-white shadow-[0_2px_8px_rgba(0,0,0,0.04)] transition-all hover:border-gray-300/80 focus-within:border-primary focus-within:shadow-[0_4px_12px_rgba(0,0,0,0.06)] focus-within:ring-2 focus-within:ring-primary/15",
+                fileDragOver && "border-primary ring-2 ring-primary/15",
+              )}
+              onDragEnter={handleComposerDragEnter}
+              onDragOver={handleComposerDragOver}
+              onDragLeave={handleComposerDragLeave}
+              onDrop={handleComposerDrop}
+            >
+              {/* 拖着工作区的文件悬停在卡片上：盖一层提示（不接指针事件，拖放事件照常落到卡片） */}
+              {fileDragOver ? (
+                <div className="pointer-events-none absolute inset-0 z-[60] flex items-center justify-center rounded-2xl bg-white/70 backdrop-blur-[2px]">
+                  <div className="flex max-w-[85%] items-center gap-2 rounded-full border border-hairline bg-white px-4 py-2 text-sm text-foreground shadow-sm">
+                    <AtSign className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                    <span className="truncate">松开以引用此文件或文件夹</span>
+                  </div>
+                </div>
+              ) : null}
+              {/* 「/」「@」菜单浮层：贴输入框左上角向上展开（有触发词才出现） */}
+              {slashMenu.renderMenu()}
+              {atMenu.renderMenu()}
               {pendingFiles.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5 px-3 pb-1 pt-3">
                   {pendingFiles.map((f) => (
@@ -2808,94 +3532,52 @@ export function AgentChatPanel() {
                   ))}
                 </div>
               ) : null}
-              <textarea
-                ref={textareaRef}
-                value={input}
-                rows={1}
+              {/* 选中项以行内 pill 写在这条消息里（「/」「@」菜单、加号菜单、工作区「添加到聊天」），发送时原位写成引用 */}
+              <AgentComposer
+                ref={composerRef}
+                disabled={!connected}
                 placeholder={
                   attachmentsLocked
                     ? "附件解析中，完成后即可发送…"
-                    : connected
-                      ? "输入问题，Enter 发送，Shift+Enter 换行"
-                      : "正在连接服务…"
+                    : !connected
+                      ? "正在连接服务…"
+                      : /* 窄屏放不下换行提示，只留前半句 */ (
+                        <>
+                          输入问题，@ 引用文件，Enter 发送
+                          <span className="hidden sm:inline">，Shift+Enter 换行</span>
+                        </>
+                      )
                 }
-                disabled={!connected}
-                onChange={(e) => {
-                  setInput(e.target.value);
-                  e.target.style.height = "auto";
-                  e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
+                onChange={(state) => {
+                  setSlashQuery(state.slashQuery);
+                  setAtQuery(state.atQuery);
+                  setHasQuestion(state.hasQuestion);
                 }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    submit();
-                  }
-                }}
-                className="block max-h-[200px] w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-[14.5px] leading-relaxed text-foreground outline-none placeholder:text-muted-faint disabled:cursor-not-allowed"
+                onMenuKeyDown={handleMenuKeyDown}
+                onSubmit={submit}
+                // 草稿按会话存；上次的会话还没恢复出来之前先不定归属
+                draftKey={
+                  sessionsLoading ? null : agentDraftKey(draftScopeOf(sessionId))
+                }
               />
 
               <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
-                <div className="flex min-w-0 items-center gap-2">
-                  {/* 中屏/移动：历史会话入口（lg+ 为图标栏） */}
-                  <button
-                    type="button"
-                    onClick={() => setSessionsDrawerOpen(true)}
-                    className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-hairline bg-white px-2.5 text-xs text-muted transition-colors hover:border-primary/40 hover:text-primary cursor-pointer lg:hidden"
-                    title="历史会话"
-                    aria-label="打开历史会话"
-                  >
-                    <History className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>会话</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMobileWorkspaceOpen(true)}
-                    disabled={!sessionId}
-                    className={cn(
-                      "flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-hairline bg-white px-2.5 text-xs transition-colors lg:hidden",
-                      sessionId
-                        ? "text-muted hover:border-primary/40 hover:text-primary cursor-pointer"
-                        : "text-muted-subtle opacity-50 cursor-not-allowed",
-                    )}
-                    title={sessionId ? "会话工作区（附件与执行产物）" : "发送首条消息后可用"}
-                    aria-label="打开会话工作区"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>工作区</span>
-                    {workspaceCount > 0 ? (
-                      <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary-deep">
-                        {workspaceCount}
-                      </span>
-                    ) : null}
-                  </button>
-                  {messages.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={newSession}
-                      disabled={busy}
-                      className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-hairline bg-white px-2.5 text-xs text-muted transition-colors hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
-                      title="开启新对话（当前会话保留在历史列表）"
-                    >
-                      <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span className="hidden sm:inline">新对话</span>
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={!connected || busy}
-                    className={cn(
-                      "flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-hairline bg-white px-2.5 text-xs transition-colors cursor-pointer",
-                      connected && !busy
-                        ? "text-muted hover:border-primary/40 hover:text-primary"
-                        : "text-muted-subtle cursor-not-allowed opacity-50",
-                    )}
-                    title="上传附件（文档自动解析，数据/图片直接可用）"
-                    aria-label="上传附件"
-                  >
-                    <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span className="hidden sm:inline">附件</span>
-                  </button>
+                <div className="flex min-w-0 items-center">
+                  {/* 左下角只留这一个加号：附件 / 文件 / 技能 / MCP / 功能都在它的菜单里 */}
+                  <ComposerPlusMenu
+                    label="添加上下文"
+                    sections={plusSections}
+                    footer={
+                      <PlusMenuHint
+                        keys={[
+                          ["@", "引用文件"],
+                          ["/", "技能与 MCP"],
+                        ]}
+                      />
+                    }
+                    onResumeInput={() => composerRef.current?.focus()}
+                    onOpen={refreshMentionable}
+                  />
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -2921,7 +3603,11 @@ export function AgentChatPanel() {
                     onModelChange={setModelId}
                     onThinkingLevelChange={setThinkingLevel}
                   />
-                  {busy ? (
+                  {/* 用户自己发起的那一轮在输出：只有停止。
+                      后台结果的自动汇报在输出：输入框里没有问题文字时是停止，一旦打了字就变成发送
+                      （发言抢占汇报，结果在这一轮之后重新汇报）——手机上没有回车键，必须有发送按钮。
+                      只选了技能 / MCP、没打字不算有问题文字：发送按钮保持不可用 */}
+                  {busy && !(preemptable && hasQuestion) ? (
                     <button
                       type="button"
                       onClick={stop}
@@ -2935,14 +3621,22 @@ export function AgentChatPanel() {
                     <button
                       type="button"
                       onClick={submit}
-                      disabled={!input.trim() || !connected || attachmentsLocked}
+                      disabled={!hasQuestion || !connected || attachmentsLocked}
                       className={cn(
                         "flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all sm:h-7 sm:w-7",
-                        !input.trim() || !connected || attachmentsLocked
+                        !hasQuestion || !connected || attachmentsLocked
                           ? "cursor-not-allowed bg-gray-100 text-muted-subtle"
                           : "bg-primary text-white shadow-xs hover:bg-primary-deep active:scale-95 cursor-pointer",
                       )}
-                      title={attachmentsLocked ? "附件解析中，完成后自动解锁" : "发送（Enter）"}
+                      title={
+                        attachmentsLocked
+                          ? "附件解析中，完成后自动解锁"
+                          : !hasQuestion
+                            ? "先写下你的问题再发送"
+                            : preemptable
+                              ? "发送（会先打断后台汇报，结果稍后重新汇报）"
+                              : "发送（Enter）"
+                      }
                       aria-label="发送"
                     >
                       <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.5} />
@@ -2966,6 +3660,8 @@ export function AgentChatPanel() {
           onClose={() => setDesktopWorkspaceOpen(false)}
           onCountChange={setWorkspaceCount}
           refreshSignal={workspaceRefreshSignal}
+          onAddToChat={addToChat}
+          draggable={finePointer}
         />
       ) : null}
     </section>

@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useRef, useEffect, DragEvent, ChangeEvent } from "react";
-import { Upload, Camera, X, FileText, Image as ImageIcon } from "lucide-react";
+import { Upload, Camera, X } from "lucide-react";
+import { FileIcon } from "@/components/ui/FileIcon";
 import { cn } from "@/lib/utils";
 import { UploadedFile } from "@/lib/types";
 
@@ -210,12 +211,10 @@ export const MultiFileUploader = ({
     setIsWaitingScreenshot(false);
   };
 
-  const getFileIcon = (file: File) => {
-    if (file.type.startsWith("image/")) {
-      return <ImageIcon className="h-5 w-5 text-blue-500" />;
-    }
-    return <FileText className="h-5 w-5 text-primary" />;
-  };
+  // 每个文件是它的文件图标（全站同一套，ZCode 那套图）；类型是图片、扩展名认不出的按图片算
+  const getFileIcon = (file: File) => (
+    <FileIcon name={file.name} mime={file.type} className="h-5 w-5" />
+  );
 
   const formatFileSize = (bytes: number) => {
     if (bytes < 1024) return bytes + " B";

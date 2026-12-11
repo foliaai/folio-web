@@ -13,7 +13,8 @@ import { getCommonHeaders } from "@/lib/config";
 const SKILL_API_PREFIX = process.env.NEXT_PUBLIC_SKILL_API_PREFIX ?? "/skill-api";
 const SKILL_SERVICE_URL = process.env.NEXT_PUBLIC_SKILL_SERVICE_URL?.replace(/\/+$/, "");
 
-function skillApiUrl(path: string): string {
+/** skill-service 的基址。MCP 服务与技能同域管理，lib/api/mcp.ts 共用它 */
+export function skillApiUrl(path: string): string {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   if (SKILL_SERVICE_URL) {
     return `${SKILL_SERVICE_URL}${normalizedPath}`;

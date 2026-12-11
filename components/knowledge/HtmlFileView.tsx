@@ -12,7 +12,8 @@
  * 而非解析元素流，序号锚定无对应渲染块）。
  */
 
-import { AlertCircle, FileCode2, Loader2 } from "lucide-react";
+import { AlertCircle, Loader2 } from "lucide-react";
+import { FileIcon } from "@/components/ui/FileIcon";
 import { useEffect, useState } from "react";
 
 import { formatBytes } from "@/lib/utils";
@@ -62,7 +63,7 @@ export function HtmlFileView({
   return (
     <div className="flex h-full min-h-0 flex-col bg-white">
       <div className="flex items-center gap-3 border-b border-gray-200 px-4 py-2.5">
-        <FileCode2 className="h-4 w-4 shrink-0 text-muted" />
+        <FileIcon name={fileName} className="h-4 w-4 shrink-0" />
         <span className="truncate text-sm text-foreground">{fileName}</span>
         {fileSize ? (
           <span className="shrink-0 text-xs text-muted">{formatBytes(fileSize)}</span>

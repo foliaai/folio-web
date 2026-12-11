@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { ValidationResult } from "@/lib/types";
-import { FileText } from "lucide-react";
+import { FileIcon } from "@/components/ui/FileIcon";
 
 interface DocumentPreviewProps {
   imageUrl?: string;
@@ -24,7 +24,8 @@ export const DocumentPreview = ({
     return (
       <div className="flex h-full min-h-[400px] items-center justify-center rounded-xl border-2 border-dashed border-dark-border bg-dark-card">
         <div className="flex flex-col items-center gap-4 text-muted">
-          <FileText className="h-16 w-16" />
+          {/* 通用文件图标（全站同一套）；还没上传，压淡一点当占位 */}
+          <FileIcon name="document" className="h-16 w-16 opacity-50" />
           <p className="text-sm">文档预览将在上传后显示</p>
         </div>
       </div>
