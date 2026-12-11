@@ -1,8 +1,7 @@
 /**
  * 聊天动作定义
  *
- * 用户可通过 "/" 菜单触发的直接操作。
- * 与技能不同，动作由前端直接执行，不经过 LLM。
+ * 用户可通过 "/" 菜单触发的直接操作，由前端直接执行，不经过 LLM。
  */
 
 import type { ActionDescriptor } from "./types";
@@ -17,7 +16,7 @@ export const CHAT_ACTIONS: ActionDescriptor[] = [
     category: "系统",
   },
   {
-    name: "summary",
+    name: "compact",
     description: "总结当前对话内容",
     icon: "FileText",
     type: "action",
@@ -30,11 +29,4 @@ export const CHAT_ACTIONS: ActionDescriptor[] = [
  */
 export function getActionByName(name: string): ActionDescriptor | undefined {
   return CHAT_ACTIONS.find((a) => a.name === name);
-}
-
-/**
- * 检查名称是否是动作
- */
-export function isAction(name: string): boolean {
-  return CHAT_ACTIONS.some((a) => a.name === name);
 }

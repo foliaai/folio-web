@@ -160,6 +160,124 @@
     box-shadow: none;
   }
 }
+
+/* ==================== 子 agent 吉祥物（软糖小球）动效 ====================
+   进行中统一持续运行 blink + glance（不随内部步骤/阶段切动画，避免重置抽搐），
+   结束态播放一次 pop / shake（几何与渐变在 SubagentMascot.tsx）。 */
+.subagent-mascot {
+  width: 22px;
+  height: 22px;
+  display: inline-block;
+  flex: none;
+}
+.subagent-mascot svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  display: block;
+}
+.subagent-mascot .eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: blink 4.4s infinite;
+}
+.subagent-mascot[data-phase="1"] .eye {
+  animation-delay: -1.3s;
+}
+.subagent-mascot[data-phase="2"] .eye {
+  animation-delay: -2.7s;
+}
+.subagent-mascot[data-phase="3"] .eye {
+  animation-delay: -3.6s;
+}
+@keyframes blink {
+  0%,
+  93%,
+  100% {
+    transform: scaleY(1);
+  }
+  95.5% {
+    transform: scaleY(0.08);
+  }
+  98% {
+    transform: scaleY(1);
+  }
+}
+.subagent-mascot .eyes-open {
+  animation: glance 5.6s ease-in-out infinite;
+}
+@keyframes glance {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  22% {
+    transform: translate(1.4px, 0.6px);
+  }
+  48% {
+    transform: translate(-1.4px, 0.6px);
+  }
+  74% {
+    transform: translate(0, -0.4px);
+  }
+}
+.subagent-mascot .eyes-happy,
+.subagent-mascot .eyes-x,
+.subagent-mascot .eyes-closed,
+.subagent-mascot .cheeks {
+  display: none;
+}
+.subagent-mascot--done .eyes-open,
+.subagent-mascot--failed .eyes-open,
+.subagent-mascot--stopped .eyes-open {
+  display: none;
+}
+.subagent-mascot--done .eyes-happy,
+.subagent-mascot--done .cheeks {
+  display: block;
+}
+.subagent-mascot--failed .eyes-x {
+  display: block;
+}
+.subagent-mascot--stopped .eyes-closed {
+  display: block;
+}
+.subagent-mascot--done svg {
+  animation: pop 0.42s cubic-bezier(0.3, 1.7, 0.5, 1) 1;
+}
+.subagent-mascot--failed svg {
+  animation: shake 0.38s ease-in-out 1;
+}
+@keyframes pop {
+  0% {
+    transform: scale(0.82);
+  }
+  60% {
+    transform: scale(1.16);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-1.6px);
+  }
+  75% {
+    transform: translateX(1.6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .subagent-mascot .eye,
+  .subagent-mascot .eyes-open,
+  .subagent-mascot svg {
+    animation: none !important;
+  }
+}
 .agent-md h1 {
   font-size: 1.5rem;
   font-weight: 700;

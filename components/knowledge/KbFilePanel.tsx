@@ -5,6 +5,7 @@ import { FolderInfo, KnowledgeFile } from "@/lib/knowledge-types";
 import { cn, formatBytes } from "@/lib/utils";
 import { useProfileMap } from "@/lib/useProfileMap";
 import {
+  AtSign,
   ChevronDown,
   ChevronRight,
   Database,
@@ -19,9 +20,17 @@ import {
   Trash2,
   UploadCloud,
   X,
-} from "lucide-react";import { FileIcon } from "@/components/knowledge/FileIcon";
+} from "lucide-react";
+import { FileIcon } from "@/components/ui/FileIcon";
 import type { UploadTaskItem } from "@/components/knowledge/UploadProgressCard";
 import type { KnowledgeBaseNode } from "@/components/knowledge/KnowledgeTree";
+import { isIndexed, type AtMention } from "@/components/knowledge/AtFileMentionMenu";
+import {
+  ContextMenu,
+  ContextMenuTriggerButton,
+  useContextMenu,
+  type ContextMenuItem,
+} from "@/components/ui/ContextMenu";
 
 /** 缩进步长与旧版树保持一致：文件夹 → 子文件夹 → 文件最深可视层级 */
 const INDENT_STEP = 12;
@@ -92,6 +101,16 @@ interface KbFilePanelProps {
     targetParentFolderId: string | null,
     beforeFolderId?: string | null
   ) => void;
+  /**
+   * 文件行 / 文件夹行右键菜单里的「添加到对话」：把这一项以引用放进对话输入框，
+   * 与输入框里 @ 选中是同一颗 pill、同一个请求。不传 = 菜单里没有这一项；
+   * enabled 为 false 时灰掉并说明原因（对话不可用，或对话不在正在浏览的这个库上）。
+   */
+  addToChat?: {
+    enabled: boolean;
+    disabledReason?: string;
+    add: (mention: AtMention) => void;
+  };
 }
 
 /**
@@ -117,7 +136,10 @@ export const KbFilePanel = ({
   onRetryFile,
   onMoveFileToFolder,
   onMoveFolder,
+  addToChat,
 }: KbFilePanelProps) => {
+  // 文件行 / 文件夹行的右键菜单：整块目录共用一份状态（同一时刻只开一个）
+  const menu = useContextMenu();
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>(
     () => readExpandedFolders()
   );
@@ -476,7 +498,7 @@ export const KbFilePanel = ({
         )}
 
         <div className="relative flex min-w-0 flex-1 items-center gap-2">
-          <FileIcon fileName={task.fileName} className="h-5 w-5 shrink-0 opacity-70" />
+          <FileIcon name={task.fileName} className="h-5 w-5 shrink-0 opacity-70" />
           <span className="min-w-0 flex-1 truncate font-normal text-foreground/80">
             {task.fileName}
           </span>
@@ -510,6 +532,98 @@ export const KbFilePanel = ({
       </div>
     );
   };
+
+  // ---------- 右键菜单 ----------
+  // 「添加到对话」的引用对象与 @ 菜单选中（AtFileMentionMenu.selectFile / selectFolder）同一口径
+  const addToChatItem = (mention: AtMention): ContextMenuItem | null =>
+    addToChat
+      ? {
+          id: "add",
+          label: "添加到对话",
+          icon: <AtSign className="h-4 w-4" />,
+          disabled: !addToChat.enabled,
+          disabledReason: addToChat.disabledReason,
+          onSelect: () => addToChat.add(mention),
+        }
+      : null;
+
+  const fileMenuItems = (file: KnowledgeFile): ContextMenuItem[] => {
+    const status = file.index_status ?? "pending";
+    const items: ContextMenuItem[] = [];
+    if (status === "success" && onOpenFile) {
+      items.push({ id: "open", label: "详情", icon: <Eye className="h-4 w-4" />, onSelect: () => onOpenFile(file) });
+    }
+    const add = addToChatItem({
+      kind: "file",
+      id: file.file_id,
+      label: file.file_name,
+      indexed: isIndexed(file),
+    });
+    if (add) items.push(add);
+    if (status === "failed" && onRetryFile) {
+      items.push({ id: "retry", label: "重试", icon: <RotateCcw className="h-4 w-4" />, onSelect: () => onRetryFile(file) });
+    }
+    if (onDeleteFile) {
+      items.push({
+        id: "delete",
+        label: "删除",
+        icon: <Trash2 className="h-4 w-4" />,
+        danger: true,
+        separatorBefore: true,
+        onSelect: () => onDeleteFile(file),
+      });
+    }
+    return items;
+  };
+
+  const folderMenuItems = (folder: FolderInfo): ContextMenuItem[] => {
+    const items: ContextMenuItem[] = [];
+    const add = addToChatItem({
+      kind: "folder",
+      id: folder.folder_id,
+      label: folder.folder_name,
+      indexed: true,
+    });
+    if (add) items.push(add);
+    items.push({
+      id: "chat",
+      label: "围绕此文件夹问答",
+      icon: <MessageSquare className="h-4 w-4" />,
+      onSelect: () => onSelectFolder(folder.folder_id),
+    });
+    if (onUploadFile) {
+      items.push({
+        id: "upload",
+        label: "上传文件到此文件夹",
+        icon: <UploadCloud className="h-4 w-4" />,
+        onSelect: () => onUploadFile(folder.folder_id),
+      });
+    }
+    if (onCreateFolder) {
+      items.push({
+        id: "newfolder",
+        label: "在此文件夹下新建子文件夹",
+        icon: <FolderPlus className="h-4 w-4" />,
+        onSelect: () => onCreateFolder(folder.folder_id),
+      });
+    }
+    if (onDeleteFolder && folder.is_default !== 1) {
+      items.push({
+        id: "delete",
+        label: "删除文件夹",
+        icon: <Trash2 className="h-4 w-4" />,
+        danger: true,
+        separatorBefore: true,
+        onSelect: () => onDeleteFolder(folder),
+      });
+    }
+    return items;
+  };
+
+  const FILE_MENU_LABEL = "文件操作";
+  const FILE_MENU_TESTID = "kb-file-menu";
+  const FOLDER_MENU_LABEL = "文件夹操作";
+  const FOLDER_MENU_TESTID = "kb-folder-menu";
 
   const renderFile = (file: KnowledgeFile, depth: number) => {
     if (fileFilterActive && !matchesFile(file)) {
@@ -547,6 +661,7 @@ export const KbFilePanel = ({
           event.stopPropagation();
           handleFileDropAtLine(file, dropLine?.targetId === file.file_id ? dropLine.edge : edgeOfEvent(event));
         }}
+        onContextMenu={(event) => menu.openAtPoint(event, fileMenuItems(file), FILE_MENU_LABEL, FILE_MENU_TESTID)}
         className={cn(
           "group relative flex h-8 items-center gap-2 rounded-md px-2 text-sm text-muted transition-colors hover:bg-gray-100 hover:text-foreground",
           isDraggable && "cursor-grab active:cursor-grabbing",
@@ -564,7 +679,7 @@ export const KbFilePanel = ({
             )}
           />
         ) : null}
-        <FileIcon fileName={file.file_name} className="h-5 w-5 shrink-0" />
+        <FileIcon name={file.file_name} mime={file.mime_type} className="h-5 w-5 shrink-0" />
         {/* 上传者/上传时间走原生 title：悬停较久才出现，不随鼠标扫过闪现 */}
         <span
           className="min-w-0 flex-1 truncate"
@@ -630,6 +745,11 @@ export const KbFilePanel = ({
             </button>
           ) : null}
         </div>
+        <ContextMenuTriggerButton
+          label={file.file_name}
+          testId="kb-row-more"
+          onClick={(el) => menu.openAtElement(el, fileMenuItems(file), FILE_MENU_LABEL, FILE_MENU_TESTID)}
+        />
       </div>
     );
   };
@@ -703,6 +823,7 @@ export const KbFilePanel = ({
               }
             }
           }}
+          onContextMenu={(event) => menu.openAtPoint(event, folderMenuItems(folder), FOLDER_MENU_LABEL, FOLDER_MENU_TESTID)}
           className={cn(
             "group relative flex h-8 items-center gap-2 rounded-md px-2 text-sm transition-colors",
             isChatTarget
@@ -799,6 +920,11 @@ export const KbFilePanel = ({
               </button>
             ) : null}
           </div>
+          <ContextMenuTriggerButton
+            label={folder.folder_name}
+            testId="kb-row-more"
+            onClick={(el) => menu.openAtElement(el, folderMenuItems(folder), FOLDER_MENU_LABEL, FOLDER_MENU_TESTID)}
+          />
         </div>
         {isExpanded ? (
           <>
@@ -990,6 +1116,7 @@ export const KbFilePanel = ({
           <div className="px-3 py-4 text-xs text-muted-subtle">没有匹配的内容</div>
         ) : null}
       </div>
+      {menu.menuProps ? <ContextMenu {...menu.menuProps} /> : null}
     </div>
   );
 };

@@ -37,3 +37,16 @@ export function formatBytes(bytes?: number | null): string {
   const gb = mb / 1024;
   return `${gb.toFixed(1)} GB`;
 }
+
+/** 文件大小的紧凑写法（1.2MB，数字与单位之间不留空格）；不是正数时返回空串 */
+export function humanSize(size: number): string {
+  if (!Number.isFinite(size) || size <= 0) return "";
+  const units = ["B", "KB", "MB", "GB"];
+  let v = size;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  return `${i === 0 ? v.toFixed(0) : v.toFixed(1)}${units[i]}`;
+}

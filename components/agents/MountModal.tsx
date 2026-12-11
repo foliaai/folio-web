@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import * as Icons from "lucide-react";
+import { FileIcon } from "@/components/ui/FileIcon";
 import { MountedSource } from "@/lib/types";
 import {
   fetchFolderFiles,
@@ -173,7 +174,8 @@ export const MountModal = ({ isOpen, onClose, onConfirm }: MountModalProps) => {
             </div>
           ) : (
             items.map((item) => {
-              const IconComponent = Icons.FileText;
+              // 知识库一行是知识库的图标；文件一行是文件图标（全站同一套，ZCode 那套图）
+              const isFile = !("knowledge_base_name" in item);
               const itemId =
                 ("knowledge_base_id" in item
                   ? item.knowledge_base_id
@@ -199,7 +201,11 @@ export const MountModal = ({ isOpen, onClose, onConfirm }: MountModalProps) => {
                     )}
                   </div>
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10">
-                    <IconComponent className="h-4.5 w-4.5 text-foreground" />
+                    {isFile ? (
+                      <FileIcon name={item.file_name} mime={item.mime_type} className="h-5 w-5" />
+                    ) : (
+                      <Icons.Library className="h-5 w-5 text-foreground" />
+                    )}
                   </div>
                   <div className="flex-1 text-left">
                     <div className="text-sm text-foreground">
