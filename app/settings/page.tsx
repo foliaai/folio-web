@@ -37,6 +37,7 @@ import {
   groupChatModelsByProvider,
   type ChatModelItem,
 } from "@/lib/api/chat-models";
+import { copyText } from "@/lib/clipboard";
 import { API_CONFIG, getCurrentUserId } from "@/lib/config";
 import {
   THINKING_LEVEL_LABELS,
@@ -286,7 +287,7 @@ export default function SettingsPage() {
 
   const handleCopyUserId = () => {
     if (!userId) return;
-    navigator.clipboard.writeText(userId);
+    void copyText(userId);
     setCopiedId(true);
     setTimeout(() => setCopiedId(false), 2000);
   };
