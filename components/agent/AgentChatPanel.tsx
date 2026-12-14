@@ -155,6 +155,7 @@ import type {
 } from "@/lib/agent-chat-types";
 import { BrandAvatar } from "@/components/ui/BrandAvatar";
 import { ContextRing } from "@/components/ui/ContextRing";
+import { copyText } from "@/lib/clipboard";
 import { formatMcpToolName } from "@/lib/mcp-tool-name";
 import { cn, humanSize } from "@/lib/utils";
 
@@ -405,7 +406,7 @@ function ToolResultBox({
   const lines = content ? content.split("\n") : [];
 
   const handleCopy = () => {
-    void navigator.clipboard.writeText(content).then(() => {
+    void copyText(content).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });
@@ -749,7 +750,7 @@ function AssistantActionBar({ message }: { message: UiAgentMessage }) {
   const [liked, setLiked] = useState<"up" | "down" | null>(null);
 
   const handleCopy = () => {
-    void navigator.clipboard.writeText(message.text).then(() => {
+    void copyText(message.text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });
@@ -759,7 +760,7 @@ function AssistantActionBar({ message }: { message: UiAgentMessage }) {
     if (navigator.share) {
       void navigator.share({ text: message.text });
     } else {
-      void navigator.clipboard.writeText(message.text);
+      void copyText(message.text);
     }
   };
 
@@ -2280,7 +2281,7 @@ function UserBubble({ message }: { message: UiAgentMessage }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
-    void navigator.clipboard.writeText(message.text).then(() => {
+    void copyText(message.text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });

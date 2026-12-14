@@ -14,6 +14,7 @@ import {
   Loader2,
   Building2,
 } from "lucide-react";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { UserAvatar } from "@/components/ui/UserAvatar";
 import { GenderBadge } from "@/components/ui/GenderBadge";
@@ -110,7 +111,7 @@ export function ProfilePanel({ onNavigate, className }: ProfilePanelProps) {
 
   const handleCopyUserId = () => {
     if (!userId) return;
-    navigator.clipboard.writeText(userId);
+    void copyText(userId);
     setCopiedId(true);
     setTimeout(() => setCopiedId(false), 2000);
   };

@@ -81,6 +81,7 @@ import type {
   ToolCallRecord,
   UiChatMessage,
 } from "@/lib/chat-types";
+import { copyText } from "@/lib/clipboard";
 import { knowledgeDraftKey } from "@/lib/composerDraft";
 import { FileIcon } from "@/components/ui/FileIcon";
 import { BrandAvatar } from "@/components/ui/BrandAvatar";
@@ -881,7 +882,7 @@ function ToolResultBox({
     : lines;
 
   const handleCopy = useCallback(() => {
-    void navigator.clipboard.writeText(content).then(() => {
+    void copyText(content).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });
@@ -1825,7 +1826,7 @@ function AssistantActionBar({
       .map((m) => m.content)
       .filter(Boolean)
       .join("\n\n");
-    void navigator.clipboard.writeText(text).then(() => {
+    void copyText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });
@@ -1839,7 +1840,7 @@ function AssistantActionBar({
     if (navigator.share) {
       void navigator.share({ text });
     } else {
-      void navigator.clipboard.writeText(text);
+      void copyText(text);
     }
   }, [messages]);
 
@@ -2220,7 +2221,7 @@ function ChatTurnBlock({
 
   const handleCopyUserPrompt = useCallback(() => {
     if (!userMessage?.content) return;
-    void navigator.clipboard.writeText(userMessage.content).then(() => {
+    void copyText(userMessage.content).then(() => {
       setUserCopied(true);
       setTimeout(() => setUserCopied(false), 2000);
     });
