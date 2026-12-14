@@ -15,6 +15,7 @@
 import { useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
 
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 
 /** 超过此行数默认折叠(≤ 则直接展开,短代码折叠反而多一次点击) */
@@ -60,7 +61,7 @@ export function CodeBlockPre({ children }: { children?: ReactNode }) {
   const open = manualOpen ?? !collapsible;
 
   const handleCopy = () => {
-    void navigator.clipboard.writeText(raw).then(() => {
+    void copyText(raw).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });

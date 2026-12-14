@@ -10,6 +10,7 @@ import {
   Maximize2,
   X,
 } from "lucide-react";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
@@ -165,7 +166,7 @@ function parseRoutePlan(raw: unknown): RoutePlanView | null {
 function useCopy(text: string): [boolean, () => void] {
   const [copied, setCopied] = useState(false);
   const copy = () => {
-    void navigator.clipboard?.writeText(text).then(() => {
+    void copyText(text).then(() => {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1200);
     });
