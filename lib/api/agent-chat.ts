@@ -198,6 +198,26 @@ async function unwrap<T>(resp: Response): Promise<T> {
   return (body.data ?? ({} as T)) as T;
 }
 
+export interface KnowledgePreferences {
+  favorites: string[];
+  recent: string[];
+  groups: { name: string; ids: string[] }[];
+}
+
+export type KnowledgeChange =
+  | { action: "favorite"; id: string; enabled: boolean }
+  | { action: "recent"; ids: string[] }
+  | { action: "save"; name: string; ids: string[] }
+  | { action: "remove"; name: string };
+
+export async function knowledgePreferences(change?: KnowledgeChange): Promise<KnowledgePreferences> {
+  return unwrap(await authFetch(`${getAgentApiBase()}/api/v1/knowledge-preferences`, {
+    method: change ? "PATCH" : "GET",
+    headers: getCommonHeaders(),
+    body: change ? JSON.stringify(change) : undefined,
+  }));
+}
+
 // ---------------------------------------------------------------------------
 // 会话工作空间附件（/api/v1/uploads、/api/v1/sessions/{sid}/files、/api/v1/files/*）
 // ---------------------------------------------------------------------------

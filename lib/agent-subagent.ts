@@ -10,7 +10,7 @@
  * - 行上的状态句 / 已用时文案（子 agent 自己的口吻，整行不出现工具名）
  */
 
-import type { AgentToolCall, UiAgentMessage } from "@/lib/agent-chat-types";
+import type { AgentToolCall, UiAgentMessage, WebSource } from "@/lib/agent-chat-types";
 import type { Citation } from "@/lib/chat-types";
 
 // ---------------------------------------------------------------------------
@@ -55,6 +55,7 @@ export interface SubagentStats {
  * tool_calls[i].subagent、回放行 tool_calls[i].subagent 字段完全相同。
  */
 export interface SubagentRecord {
+  web_sources?: WebSource[];
   /** 首页侧工具名：ask_knowledge_agent / ask_research_agent（界面不显示） */
   name: string;
   status: "running" | "done" | "failed" | "cancelled" | "rejected";
