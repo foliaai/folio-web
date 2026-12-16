@@ -16,7 +16,9 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, CircleStop } from "lucide-react";
 
-import type { AgentToolCall } from "@/lib/agent-chat-types";
+import type { AgentToolCall, KnowledgeScope } from "@/lib/agent-chat-types";
+import { displayMentions, knowledgeMentions } from "@/lib/mentions";
+import { CitationSources } from "@/components/agent/CitationSources";
 import {
   currentRunningStep,
   subagentElapsedText,
@@ -32,6 +34,8 @@ import { SubagentAnswer } from "./SubagentAnswer";
 
 export interface SubagentRowProps {
   tc: AgentToolCall;
+  scope?: KnowledgeScope;
+  libraryNames: ReadonlyMap<string, string>;
   /** 单独停止该后台子智能体（仅进行中展示停止按钮，不影响主对话和其他后台任务） */
   onStop?: (id: string) => void;
   /** 首页自己的工具文案（调研子 agent 的步骤用），由 AgentChatPanel 传入 */
@@ -50,7 +54,7 @@ export function questionFallbackOf(tc: AgentToolCall): string {
   }
 }
 
-export function SubagentRow({ tc, onStop, helpers }: SubagentRowProps) {
+export function SubagentRow({ tc, scope, libraryNames, onStop, helpers }: SubagentRowProps) {
   const [open, setOpen] = useState(false);
 
   // tc.subagent 缺帧兜底（只收到 tool_call.started，subagent.* 一帧都没来）
@@ -93,6 +97,15 @@ export function SubagentRow({ tc, onStop, helpers }: SubagentRowProps) {
       ? state.steps.length > 0 || Boolean(reason)
       : status !== "rejected" && state.steps.length > 0;
   const canStop = running && Boolean(onStop);
+  const ids = scope?.mode === "selected" ? scope.knowledge_base_ids : [];
+  const refs = knowledgeMentions(question);
+  const displayQuestion = displayMentions(question);
+  const scopeText = refs.length ? Array.from(new Set(refs.map((ref) => {
+    const kb = libraryNames.get(ref.name.split("/")[0]);
+    return kb && ref.kind !== "kb" ? `${kb} / ${ref.label}` : ref.label;
+  }))).join("、") : !ids.length ? "全部可读知识库"
+    : ids.every((id) => libraryNames.has(id)) ? ids.map((id) => libraryNames.get(id)).join("、")
+    : `已指定 ${ids.length} 个知识库`;
 
   return (
     <div className="w-full" data-subagent-id={tc.id}>
@@ -105,8 +118,8 @@ export function SubagentRow({ tc, onStop, helpers }: SubagentRowProps) {
         />
         <div className="min-w-0 flex-1">
           {/* 它接下的任务：灰色小字，单行截断 */}
-          <div className="truncate text-xs text-muted-subtle" title={question || undefined}>
-            {question}
+          <div className="truncate text-xs text-muted-subtle" title={displayQuestion || undefined}>
+            {displayQuestion}
           </div>
           <div className="mt-0.5 flex min-w-0 items-baseline gap-2">
             <span
@@ -125,6 +138,11 @@ export function SubagentRow({ tc, onStop, helpers }: SubagentRowProps) {
             ) : null}
           </div>
 
+          {state.kind === "knowledge" && (
+            <div className={cn("mt-1 text-xs text-muted", open ? "break-all" : "truncate")} title={scopeText}>
+              检索范围：{scopeText}
+            </div>
+          )}
           {canToggle || canStop ? (
             <div className="mt-1 flex flex-wrap items-center gap-3">
               {canToggle ? (
@@ -182,6 +200,13 @@ export function SubagentRow({ tc, onStop, helpers }: SubagentRowProps) {
           {!canToggle && status === "done" ? (
             <SubagentAnswer record={state.record} />
           ) : null}
+          {(open || !canToggle) && (
+            <CitationSources
+              citations={state.record?.citations}
+              webSources={state.record?.web_sources}
+              libraryNames={libraryNames}
+            />
+          )}
         </div>
       </div>
     </div>

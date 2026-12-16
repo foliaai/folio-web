@@ -35,6 +35,7 @@ import type {
   AgentServerFrame,
   AgentSessionInfo,
   AgentStartPayload,
+  KnowledgeScope,
   UiAgentMessage,
 } from "@/lib/agent-chat-types";
 import { titleOfQuestion } from "@/lib/mentions";
@@ -68,6 +69,7 @@ import { handleAuthExpired, isTokenExpired } from "@/lib/auth-expired";
 export type AgentConnectionState = "connecting" | "open" | "closed";
 
 const ACTIVE_SESSION_KEY = "agent-chat-active-session-v1";
+const AUTO_SCOPE: KnowledgeScope = { mode: "auto" };
 
 let localSeq = 0;
 function makeLocalId(prefix: string): string {
@@ -156,7 +158,9 @@ function fromPersistedMessage(m: AgentMessageItem): UiAgentMessage {
         }
       : null,
     citations: m.citations ?? undefined,
+    webSources: m.web_sources,
     trigger: m.trigger ?? undefined,
+    knowledgeScope: m.knowledge_scope ?? AUTO_SCOPE,
     toolCalls,
     segments,
     done: true,
@@ -178,6 +182,8 @@ export interface UseAgentChatResult {
   lastError: string | null;
   /** 当前会话 id（无活跃会话时为 null——首条消息时惰性创建） */
   sessionId: string | null;
+  knowledgeScope: KnowledgeScope | null;
+  setKnowledgeScope: (scope: KnowledgeScope) => void;
   /** 会话列表（活跃度倒序） */
   sessions: AgentSessionInfo[];
   sessionsLoading: boolean;
@@ -206,6 +212,13 @@ export function useAgentChat(): UseAgentChatResult {
   const [connection, setConnection] = useState<AgentConnectionState>("connecting");
   const [lastError, setLastError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [knowledgeScope, setScope] = useState<KnowledgeScope | null>(AUTO_SCOPE);
+  // 未发送的修改仅属于该会话；已发送的范围随 assistant 行回放。
+  const scopeDrafts = useRef(new Map<string, KnowledgeScope>());
+  const setKnowledgeScope = useCallback((scope: KnowledgeScope) => {
+    if (sessionId) scopeDrafts.current.set(sessionId, scope);
+    setScope(scope);
+  }, [sessionId]);
   const [sessions, setSessions] = useState<AgentSessionInfo[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -319,25 +332,20 @@ export function useAgentChat(): UseAgentChatResult {
         frame.type !== "pong" && "session_id" in frame.data
           ? (frame.data as { session_id?: string }).session_id
           : undefined;
-      if (
-        frame.type !== "session.ready" &&
-        frameSid &&
-        activeIdRef.current &&
-        frameSid !== activeIdRef.current
-      ) {
+      // 首条消息也先经 REST 建好会话；停在新对话时不接收上一会话的迟到帧。
+      if (frameSid && frameSid !== activeIdRef.current) {
         return;
       }
 
       switch (frame.type) {
         case "session.ready":
-          if (frame.data?.session_id) {
-            if (!activeIdRef.current) activeIdRef.current = frame.data.session_id;
-            setSessionId(frame.data.session_id);
-          }
           break;
 
         case "session.state": {
           const { session_id: sid, turn_running, subagents } = frame.data;
+          if (frame.data.knowledge_scope && !scopeDrafts.current.has(sid) && !selfStartPendingRef.current) {
+            setScope(frame.data.knowledge_scope);
+          }
           const activeMap = new Map(subagents.map((s) => [s.id, s]));
           const curMessages = messagesRef.current;
 
@@ -402,6 +410,10 @@ export function useAgentChat(): UseAgentChatResult {
           const own = frame.data.trigger === "user" && selfStartPendingRef.current;
           if (own) selfStartPendingRef.current = false;
           if (!own) {
+            const scope = frame.data.knowledge_scope ?? AUTO_SCOPE;
+            if (frame.data.trigger === "user" && !scopeDrafts.current.has(frame.data.session_id ?? "")) {
+              setScope(scope);
+            }
             // 服务端自己起的一轮（后台结果自动汇报，或同会话另一端发起）：新建助手占位。
             // 新一轮开始 = 上一条还没完结的助手回复已被停止 / 抢占，就地收尾
             const prevId = inflightIdRef.current;
@@ -425,6 +437,7 @@ export function useAgentChat(): UseAgentChatResult {
                 toolCalls: [],
                 segments: [],
                 trigger: frame.data.trigger,
+                knowledgeScope: scope,
                 done: false,
               },
             ]);
@@ -506,6 +519,7 @@ export function useAgentChat(): UseAgentChatResult {
           patchInflight((m) => ({
             // 这条文字到此为止；引用对象（正文 [cN] → chip 的查表来源）跟着这一条走
             ...closeTextSegment(m, frame.data.citations),
+            webSources: frame.data.web_sources,
             // 思考耗时在首个正文 / 工具增量时已经记下（withThinkingMs）；这里只兜底
             thinkingMs: m.thinkingMs ?? (started != null ? Date.now() - started : undefined),
           }));
@@ -670,6 +684,7 @@ export function useAgentChat(): UseAgentChatResult {
       setInflightTrigger(null);
       setBusy(false);
       setSessionId(targetId);
+      setScope(scopeDrafts.current.get(targetId) ?? null);
       persistActiveSession(targetId);
       setMessages([]);
       setHistoryLoading(true);
@@ -678,6 +693,8 @@ export function useAgentChat(): UseAgentChatResult {
         // 竞态防御：翻页期间用户又切了会话，丢弃本次结果
         if (activeIdRef.current !== targetId) return;
         setMessages(next);
+        const latest = next.findLast((m) => m.role === "assistant" && m.trigger !== "subagent");
+        setScope(scopeDrafts.current.get(targetId) ?? latest?.knowledgeScope ?? AUTO_SCOPE);
         // 订阅该会话的 WS 实时通道，接管仍在后台运行的子智能体进度或主回复
         wsRef.current?.subscribeSession(targetId);
       } catch {
@@ -731,6 +748,7 @@ export function useAgentChat(): UseAgentChatResult {
     setInflightTrigger(null);
     setBusy(false);
     setSessionId(null);
+    setScope(AUTO_SCOPE);
     setMessages([]);
     setLastError(null);
     setHistoryLoading(false);
@@ -748,6 +766,7 @@ export function useAgentChat(): UseAgentChatResult {
   const deleteSession = useCallback(
     async (targetId: string) => {
       await deleteAgentSession(targetId);
+      scopeDrafts.current.delete(targetId);
       // 会话没了，它名下没发出去的草稿一并清掉
       saveDraft(agentDraftKey(draftScopeOf(targetId)), "");
       setSessions((prev) => prev.filter((s) => s.session_id !== targetId));
@@ -755,6 +774,7 @@ export function useAgentChat(): UseAgentChatResult {
         // 删的是活跃会话 → 本地清空（不自动跳别的会话，用户显式选择）
         activeIdRef.current = null;
         setSessionId(null);
+        setScope(AUTO_SCOPE);
         setMessages([]);
         setHistoryLoading(false);
         persistActiveSession(null);
@@ -769,7 +789,9 @@ export function useAgentChat(): UseAgentChatResult {
       // 正在输出的是后台结果的自动汇报时，用户发言可以抢占它（服务端会取消这一轮，
       // 结果在这一轮之后重新汇报）；用户自己发起的那一轮还在跑则照旧不允许插话
       const preemptWakeup = busy && inflightTrigger === "subagent";
-      if (!text || (busy && !preemptWakeup) || sendingRef.current) return Promise.resolve(null);
+      const scope = payload.knowledge_scope ?? knowledgeScope;
+      if (!scope || !text || (busy && !preemptWakeup) || sendingRef.current) return Promise.resolve(null);
+      const targetId = activeIdRef.current;
       sendingRef.current = true;
 
       /**
@@ -795,8 +817,12 @@ export function useAgentChat(): UseAgentChatResult {
         });
       };
 
-      return (async (): Promise<boolean> => {
+      return (async (): Promise<boolean | null> => {
         const ok = await waitForOpen();
+        if (activeIdRef.current !== targetId) {
+          sendingRef.current = false;
+          return null;
+        }
         if (!ok) {
           sendingRef.current = false;
           setLastError("服务连接中，请稍候重试");
@@ -814,6 +840,7 @@ export function useAgentChat(): UseAgentChatResult {
               model: payload.model ?? null,
               thinking_level: payload.thinking_level ?? "off",
             });
+            if (activeIdRef.current !== targetId) return null;
             createdId = created.session_id;
             activeIdRef.current = created.session_id;
             setSessionId(created.session_id);
@@ -838,6 +865,10 @@ export function useAgentChat(): UseAgentChatResult {
           return false;
         }
         const current = wsRef.current;
+        if (activeIdRef.current !== sid) {
+          sendingRef.current = false;
+          return null;
+        }
         if (!current || current.readyState() !== WebSocket.OPEN) {
           sendingRef.current = false;
           // 这一条没发出去：草稿跟着刚建出来的会话走（调用方会把文字放回输入框）
@@ -874,6 +905,7 @@ export function useAgentChat(): UseAgentChatResult {
           {
             id: assistantId,
             role: "assistant",
+            knowledgeScope: scope,
             text: "",
             toolCalls: [],
             segments: [],
@@ -888,6 +920,7 @@ export function useAgentChat(): UseAgentChatResult {
             model: payload.model || undefined,
             thinking_level: payload.thinking_level || undefined,
             session_id: sid,
+            knowledge_scope: scope,
             // D1/D2：附件随 start 帧上送（临时区文件由后端绑定归位；
             // 非 ready 附件后端直接拒发——前端发送锁与之配套）
             attachments: attachmentMetas.length
@@ -895,13 +928,14 @@ export function useAgentChat(): UseAgentChatResult {
               : undefined,
           },
         });
+        scopeDrafts.current.delete(sid);
         // 发完再挪草稿：调用方发的时候已经清空了输入框，那份草稿随之删掉，这里没东西可挪；
         // 没清空输入框的调用（欢迎页的推荐问题）才真的把「新对话」的草稿挪到新会话名下
         adoptDraft();
         return true;
       })();
     },
-    [busy, inflightTrigger]
+    [busy, inflightTrigger, knowledgeScope]
   );
 
   const stop = useCallback(() => {
@@ -924,6 +958,8 @@ export function useAgentChat(): UseAgentChatResult {
     connection,
     lastError,
     sessionId,
+    knowledgeScope,
+    setKnowledgeScope,
     sessions,
     sessionsLoading,
     historyLoading,

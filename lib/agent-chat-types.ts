@@ -26,8 +26,14 @@ export interface AgentAttachmentMeta {
   mime?: string;
 }
 
+export type KnowledgeScope =
+  | { mode: "auto"; strict?: boolean }
+  | { mode: "selected"; knowledge_base_ids: [string, ...string[]]; strict?: boolean }
+  | { mode: "off"; strict?: false };
+
 export interface AgentStartPayload {
   message: string;
+  knowledge_scope?: KnowledgeScope;
   /** 模型 id（/api/v1/models 清单项；不传用后端默认模型） */
   model?: string;
   /** pi 标准思考档位（off/minimal/low/medium/high/xhigh/max） */
@@ -88,7 +94,14 @@ export type AgentSegment =
   | AgentTextSegment;
 
 /** UI 消息模型 */
+export interface WebSource {
+  title: string;
+  url: string;
+}
+
 export interface UiAgentMessage {
+  webSources?: WebSource[];
+  knowledgeScope?: KnowledgeScope;
   id: string;
   role: "user" | "assistant";
   /**
@@ -130,6 +143,7 @@ export type AgentServerFrame =
         session_id: string;
         turn_running: boolean;
         turn_trigger?: "user" | "subagent";
+        knowledge_scope?: KnowledgeScope;
         subagents: SubagentSessionSnapshot[];
       };
     }
@@ -138,6 +152,7 @@ export type AgentServerFrame =
       data: {
         session_id?: string;
         trigger: "user" | "subagent";
+        knowledge_scope?: KnowledgeScope;
         subagent_ids?: string[];
       };
     }
@@ -170,6 +185,7 @@ export type AgentServerFrame =
         finish_reason?: string;
         time_ms?: number;
         citations?: Citation[];
+        web_sources?: WebSource[];
       };
     }
   /** 子 agent：父模型发起调用（与 tool_call.started 同时；载荷见 SubagentStartedPayload） */
@@ -254,6 +270,8 @@ export interface AgentPersistedToolCall {
 
 /** 消息行（GET /api/v1/sessions/{id}/messages；一轮 turn = user + assistant 两行） */
 export interface AgentMessageItem {
+  web_sources?: WebSource[];
+  knowledge_scope?: KnowledgeScope | null;
   message_id: string;
   session_id: string;
   role: "user" | "assistant" | "summary";

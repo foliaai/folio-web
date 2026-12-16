@@ -11,8 +11,7 @@
  * @/components/knowledge/CitationChip，直接 import 使用。
  *
  * 供 AgentMarkdown（agent 正文，可选 citations 入参）与子 agent 的回答
- * （SubagentAnswer）使用；CitationSources 的"正文无 [cN] 兜底"判断
- * 也用这里的 hasCitationMarks。
+ * （SubagentAnswer）使用。
  */
 
 import { Children } from "react";
@@ -157,10 +156,4 @@ export function makeCitationComponents(
     h5: makeTransform("h5"),
     h6: makeTransform("h6"),
   };
-}
-
-/** 正文里是否出现 [cN] 标记（CitationSources 兜底判断；每次新建正则避免 /g 的 lastIndex 残留） */
-export function hasCitationMarks(text: string): boolean {
-  if (!text) return false;
-  return new RegExp(CHUNK_REF_RE.source, "i").test(text);
 }

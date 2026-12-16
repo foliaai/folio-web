@@ -84,8 +84,9 @@ const SPARKLES_ICON_SVG =
 
 function mentionIconSvg(kind: MentionKind): string {
   if (kind === "skill") return SPARKLES_ICON_SVG;
+  if (kind === "kb") return ICON_SVG_OPEN + '<path d="M4 4v16M9 4v16M14 4v16M17 5l4 14"/></svg>';
   // 文件夹和文件同属一类，图形与文件图标一样大（16px）；右边距按 16px 的方格让（见 iconLeadingClass）
-  if (kind === "folder") return FOLDER_ICON_SVG_16;
+  if (kind === "folder" || kind === "kb_folder") return FOLDER_ICON_SVG_16;
   return PLUG_ICON_SVG;
 }
 
@@ -102,7 +103,7 @@ export type MentionLeading =
  * 名字那一项见 MENTION_NAME_CLASS。
  */
 export function mentionLeading(kind: MentionKind, label: string): MentionLeading {
-  if (kind === "file") return { type: "file-icon", className: `${LEADING_CLASS} mr-1`, fileName: label };
+  if (kind === "file" || kind === "kb_file") return { type: "file-icon", className: `${LEADING_CLASS} mr-1`, fileName: label };
   return { type: "line-icon", className: iconLeadingClass(kind), html: mentionIconSvg(kind) };
 }
 
@@ -129,6 +130,9 @@ export function mentionPillInnerHtml(kind: MentionKind, label: string): string {
 
 /** 这颗 pill 的种类名（aria-label / title 用） */
 export function mentionKindLabel(kind: MentionKind): string {
+  if (kind === "kb") return "知识库";
+  if (kind === "kb_folder") return "知识库文件夹";
+  if (kind === "kb_file") return "知识库文件";
   if (kind === "skill") return "技能";
   if (kind === "mcp") return "MCP 服务";
   if (kind === "mcp_tool") return "MCP 工具";
