@@ -153,6 +153,15 @@ const CHAT_CONTENT_CLASS = "mx-auto w-full max-w-[880px]";
 // 输入区比对话区左右各宽 24px（居中对称）：对话内容保持 880px 阅读列宽，
 // 输入框作为独立悬浮控件适度加宽以示区分。
 const COMPOSER_CONTENT_CLASS = "mx-auto w-full max-w-[928px]";
+/**
+ * 输入框与上方提示条的宽度：框内每侧留 13px（1px 边框 + 12px 内边距），框比正文列每侧宽出这么多，
+ * 框里的占位 / 输入文字、右侧按钮的边缘就落在正文列上。
+ * 宽面板下两侧收进（866 = 正文列 840 + 26）；窄面板下两侧各外扩 13px，而正文列在滚动区里、
+ * 会跟着滚动区两侧的滚动条占位一起变窄，所以外扩量要扣掉单侧占位（--chat-scroll-gutter，
+ * 见发布它的 effect）。紧凑布局（<768px，底部标签栏）下外扩后框离屏幕边缘太近，保持与正文列等宽。
+ */
+const COMPOSER_FRAME_CLASS =
+  "w-full md:w-auto md:mx-[max(calc((100%_-_866px)_/_2),calc(var(--chat-scroll-gutter,0px)_-_13px))]";
 
 interface ChatSettings {
   /** 思考强度档位（pi 标准 7 档之一）；模型不支持思考时为 "off" */
@@ -2817,6 +2826,7 @@ export const KnowledgeChatPanel = ({
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const chatColumnRef = useRef<HTMLDivElement>(null);
   const isAtBottomRef = useRef(true);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const rafScrollRef = useRef<number | null>(null);
@@ -2884,6 +2894,26 @@ export const KnowledgeChatPanel = ({
     const id = requestAnimationFrame(() => composerRef.current?.remeasure());
     return () => cancelAnimationFrame(id);
   }, [showMultilineLayout]);
+
+  // 滚动区两侧留着滚动条占位（scrollbarGutter: stable both-edges），宽度随平台不同（悬浮滚动条为 0、
+  // 经典滚动条约 15px），正文列因此比输入区窄。量出来写给输入框（COMPOSER_FRAME_CLASS），
+  // 让框在窄面板下按正文列的实际宽度外扩。
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    const column = chatColumnRef.current;
+    if (!scroll || !column) return;
+    const sync = () => {
+      column.style.setProperty(
+        "--chat-scroll-gutter",
+        `${(scroll.offsetWidth - scroll.clientWidth) / 2}px`,
+      );
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(sync);
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, []);
 
   const [sourcesSidePanel, setSourcesSidePanel] = useState<{
     citations: Citation[];
@@ -3392,7 +3422,10 @@ export const KnowledgeChatPanel = ({
         {/* 中间核心工作区：左侧消息主体列 + 右侧引用源面板 */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden">
           {/* 聊天主体列（通知 + 消息流 + 输入区） */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div
+            ref={chatColumnRef}
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          >
             {/* 错误提示 banner */}
             {phase === "disconnected" ? (
               <div className={cn(CHAT_CONTENT_CLASS, "mt-3 px-4 sm:px-5")}>
@@ -3580,18 +3613,21 @@ export const KnowledgeChatPanel = ({
             {/* 输入区：参数扁平化 toolbar + textarea + 发送/停止 */}
             <div className="shrink-0">
               <div className={cn(COMPOSER_CONTENT_CLASS, "px-4 pb-4 pt-2 sm:px-5")}>
-                {disabledReason ? (
-                  <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-700">
-                    {disabledReason}
-                  </div>
-                ) : noticeBanner ? (
-                  <div className="mb-3 flex items-center gap-2 rounded-xl bg-blue-50/70 px-3 py-2 text-xs leading-5 text-blue-700">
-                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-500" />
-                    <span>{noticeBanner}</span>
-                  </div>
-                ) : null}
+                {/* 提示条与输入框同宽，边缘对齐 */}
+                <div className={COMPOSER_FRAME_CLASS}>
+                  {disabledReason ? (
+                    <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-700">
+                      {disabledReason}
+                    </div>
+                  ) : noticeBanner ? (
+                    <div className="mb-3 flex items-center gap-2 rounded-xl bg-blue-50/70 px-3 py-2 text-xs leading-5 text-blue-700">
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-500" />
+                      <span>{noticeBanner}</span>
+                    </div>
+                  ) : null}
+                </div>
 
-                <div className="transition-colors">
+                <div className={cn("transition-colors", COMPOSER_FRAME_CLASS)}>
                   <div
                     className={cn(
                       "relative border border-hairline bg-white shadow-[0_2px_8px_rgba(0,0,0,0.04)] transition-all hover:border-gray-300/80 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15 focus-within:shadow-[0_4px_12px_rgba(0,0,0,0.06)]",

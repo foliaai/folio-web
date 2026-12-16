@@ -15,7 +15,7 @@
  * - 子 agent（SubagentRow）：单独一行露在轨道外面、永远不折叠（用了子 agent 就
  *   得让用户看见）；它的步骤和回答默认收起，点开才看
  * - 模型选择：UnifiedModelPicker（与知识库共用同一组件与档位记忆）
- * - 输入框左下角只有一个加号（ComposerPlusMenu）：附件 / 文件 / 技能 / MCP / 功能都在它的菜单里
+ * - 输入框左下角：添加上下文（ComposerPlusMenu）和知识库范围
  * - 「@」引用工作区文件：输入框里打 @ 弹文件菜单，工作区的行上右键「添加到聊天」（触屏是行尾的「⋯」），
  *   桌面上还能把行拖进输入框；选中项以引用写进消息（[@名字](file://…) / [@组名](folder://…)）。
  *   文件图标全站只有一套（components/ui/FileIcon + lib/fileTypeIcon.ts，与知识库、ZCode 同一套图）：
@@ -72,6 +72,8 @@ import {
 import { AgentMarkdown } from "@/components/agent/AgentMarkdown";
 import { PdfPages } from "@/components/agent/PdfPages";
 import { CitationSources } from "@/components/agent/CitationSources";
+import { KnowledgeScopePicker, useKnowledgeDirectory } from "@/components/agent/composer/KnowledgeScopePicker";
+import { useKnowledgePreferences } from "@/components/agent/composer/useKnowledgePreferences";
 import { mascotPhaseOf, SubagentMascot, SubagentMascotDefs } from "@/components/agent/subagent/SubagentMascot";
 import { questionFallbackOf, SubagentRow } from "@/components/agent/subagent/SubagentRow";
 import {
@@ -126,6 +128,7 @@ import {
   type ContextMenuItem,
 } from "@/components/ui/ContextMenu";
 import { useAtFileMenu } from "@/components/agent/at/AtFileMenu";
+import { useKnowledgeMentions, type KnowledgeItem } from "@/components/agent/at/useKnowledgeMentions";
 import {
   PLUS_MENU_FILE_LIMIT,
   atMentionOf,
@@ -144,7 +147,7 @@ import {
   setWorkspaceDrag,
   workspaceDragItem,
 } from "@/components/agent/at/workspaceDrag";
-import { hasQuestionText } from "@/lib/mentions";
+import { displayMentions, hasQuestionText, knowledgeMentions, parseMentionText } from "@/lib/mentions";
 import { agentDraftKey, draftScopeOf } from "@/lib/composerDraft";
 import { flowBlocksOf } from "@/lib/agent-flow";
 import type {
@@ -2332,12 +2335,14 @@ const AGENT_MARKDOWN_CLASS =
 function ChatTurnBlock({
   userMessage,
   assistant,
+  libraryNames,
   isLastTurn,
   sessionCitations,
   onStopSubagent,
 }: {
   userMessage: UiAgentMessage | null;
   assistant: UiAgentMessage | null;
+  libraryNames: ReadonlyMap<string, string>;
   isLastTurn: boolean;
   sessionCitations?: Citation[];
   onStopSubagent?: (id: string) => void;
@@ -2399,6 +2404,8 @@ function ChatTurnBlock({
                 <SubagentRow
                   key={block.key}
                   tc={block.tc}
+                  scope={assistant.knowledgeScope}
+                  libraryNames={libraryNames}
                   onStop={onStopSubagent}
                   helpers={SUBAGENT_TEXT_HELPERS}
                 />
@@ -2425,8 +2432,11 @@ function ChatTurnBlock({
                     (inflight ? sessionCitations : undefined)
                   }
                 />
-                {/* 兜底参考来源：正文里没有 [cN] 但本轮带回了引用时平铺列出 */}
-                <CitationSources content={block.segment.text} citations={assistant.citations} />
+                <CitationSources
+                  citations={assistant.citations}
+                  webSources={assistant.webSources}
+                  libraryNames={libraryNames}
+                />
               </div>
             );
           })}
@@ -2486,7 +2496,10 @@ const STARTER_CARDS = [
   },
 ];
 
-function WelcomeGuide({ onSelectPrompt }: { onSelectPrompt: (p: string) => void }) {
+function WelcomeGuide({ onSelectPrompt, knowledgeOff }: {
+  onSelectPrompt: (p: string) => void;
+  knowledgeOff: boolean;
+}) {
   return (
     <div className="mx-auto my-auto flex w-full max-w-2xl flex-col items-center py-6 text-center animate-fadeIn">
       {/* 沉浸式微渐变徽标 */}
@@ -2496,7 +2509,7 @@ function WelcomeGuide({ onSelectPrompt }: { onSelectPrompt: (p: string) => void 
         有什么可以帮你？
       </h2>
       <p className="mt-1.5 max-w-md text-xs leading-relaxed text-muted-subtle sm:text-[13px]">
-        可以检索你的知识库、搜索网络、在隔离沙箱里执行代码完成计算与数据处理。
+        可以{!knowledgeOff && "检索你的知识库、"}搜索网络、在隔离沙箱里执行代码完成计算与数据处理。
       </p>
 
       {/* 3 张 Prompt 卡片 */}
@@ -2598,7 +2611,7 @@ function BackgroundTasksCapsule({
       tc,
       state,
       // 实测 subagent.started 帧里的 task 可能是空串（发出时工具参数还没到），与行上一样退回工具参数
-      question: state.question || questionFallbackOf(tc),
+      question: displayMentions(state.question || questionFallbackOf(tc)),
       statusText: subagentStatusText(state, summary),
       elapsed: subagentElapsedText(state, now),
     };
@@ -2718,6 +2731,8 @@ export function AgentChatPanel() {
     sessionsLoading,
     historyLoading,
     sessionId,
+    knowledgeScope,
+    setKnowledgeScope,
     newSession,
     selectSession,
     renameSession,
@@ -2727,6 +2742,17 @@ export function AgentChatPanel() {
     stopSubagent,
   } = useAgentChat();
   const { models } = useAgentModels();
+  const preferences = useKnowledgePreferences();
+  const directory = useKnowledgeDirectory(
+    knowledgeScope?.mode === "selected" || messages.some((m) =>
+      m.knowledgeScope?.mode === "selected" || m.citations?.length ||
+      m.toolCalls.some((tc) => tc.subagent?.kind === "knowledge"),
+    ),
+  );
+  const scopeLoading = sessionsLoading || historyLoading;
+  const scopeUnavailable = knowledgeScope?.mode === "selected" && directory.items
+    && knowledgeScope.knowledge_base_ids.some((id) => !directory.names.has(id));
+  const scopeBlocked = scopeLoading || !knowledgeScope || Boolean(scopeUnavailable);
 
   const [modelId, setModelId] = useState<string>("");
   const [thinkingLevel, setThinkingLevel] = useState<string>("");
@@ -2740,6 +2766,7 @@ export function AgentChatPanel() {
   // （只有选中的项、没打字不能发送）
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [atQuery, setAtQuery] = useState<string | null>(null);
+  const [draftText, setDraftText] = useState("");
   const [hasQuestion, setHasQuestion] = useState(false);
   // 鼠标设备：工作区的行可以拖进输入框（触屏的长按拖动会和滚动打架，不开）
   const [finePointer] = useState(
@@ -2973,26 +3000,51 @@ export function AgentChatPanel() {
     pending: pendingFiles,
     refreshSignal: workspaceRefreshSignal,
   });
-  const atItems = useMemo(
-    () => buildAtItems(mentionable.files, atQuery ?? ""),
-    [mentionable.files, atQuery],
-  );
+  const assets = useKnowledgeMentions(atQuery, knowledgeScope, directory.names, preferences.prefs);
+  const atItems = [
+    ...(!knowledgeScope?.strict ? buildAtItems(mentionable.files, atQuery ?? "") : []),
+    ...assets.items,
+  ];
+  const refs = knowledgeMentions(draftText);
+  const refIds = refs.map((ref) => ref.name.split("/")[0]);
+  const outside = refIds.some((id) => knowledgeScope?.mode === "off" ||
+    (knowledgeScope?.mode === "selected" && !knowledgeScope.knowledge_base_ids.includes(id)));
+  const strictMismatch = knowledgeScope?.strict && (readyAttachmentMetas.length > 0 ||
+    parseMentionText(draftText).some((part) => typeof part !== "string" && !part.kind.startsWith("kb")));
+  const needsRefs = knowledgeScope?.strict && knowledgeScope.mode === "auto" && !refs.length;
+  const refWarning = outside ? "引用不在当前知识库范围内，请调整范围或移除引用。"
+    : new Set(refs.map((ref) => ref.name)).size > 20 ? "每次最多引用 20 项知识资料。"
+    : strictMismatch ? "仅依据资料回答时，请移除附件、工作区、技能和 MCP 引用。"
+    : needsRefs ? "请用 @ 引用本轮资料，或在范围中指定知识库。" : "";
   // 「@」菜单和加号菜单的「文件」区选中后走同一件事：在光标处换成行内 pill（触发词一并删掉）
-  const pickAtItem = (item: AtItem) => {
-    const mention = atMentionOf(item);
-    if (!mention) return;
-    composerRef.current?.insertPick(mention);
+  const pickAtItem = (item: AtItem | KnowledgeItem) => {
+    const mentions = "mentions" in item ? item.mentions : [atMentionOf(item)];
+    for (const mention of mentions) {
+      if (mention) composerRef.current?.insertPick(mention);
+    }
     setAtQuery(null);
   };
   const atMenu = useAtFileMenu({
     query: atQuery,
     items: atItems,
-    loading: mentionable.loading,
-    error: mentionable.error,
+    loading: mentionable.loading || assets.loading || (knowledgeScope?.mode !== "off" && directory.loading),
+    error: mentionable.error || assets.error || (knowledgeScope?.mode !== "off" && directory.error),
     onPick: pickAtItem,
   });
   // 菜单打开时在后台刷新工作区清单（当次仍用旧清单）
   const { refresh: refreshMentionable } = mentionable;
+  const { refresh: refreshDirectory } = directory;
+  const { update: loadPreferences } = preferences;
+  const selectedMode = knowledgeScope?.mode === "selected";
+  useEffect(() => {
+    if (selectedMode) void loadPreferences();
+  }, [selectedMode, loadPreferences]);
+  const knowledgeOpen = atMenu.open && knowledgeScope?.mode !== "off";
+  useEffect(() => {
+    if (!knowledgeOpen) return;
+    refreshDirectory();
+    void loadPreferences();
+  }, [knowledgeOpen, refreshDirectory, loadPreferences]);
   useEffect(() => {
     if (atMenu.open) refreshMentionable();
   }, [atMenu.open, refreshMentionable]);
@@ -3046,6 +3098,8 @@ export function AgentChatPanel() {
     // 后台结果的自动汇报在输出时不算占用（preemptable）：发言会抢占它
     if (
       !hasQuestionText(text) ||
+      refWarning ||
+      scopeBlocked ||
       (busy && !preemptable) ||
       connection !== "open" ||
       attachmentsLocked
@@ -3064,6 +3118,7 @@ export function AgentChatPanel() {
       thinking_level: thinkingLevel || undefined,
       attachments: readyAttachmentMetas.length ? readyAttachmentMetas : undefined,
     }).then((sent) => {
+      if (sent === true) preferences.remember(knowledgeMentions(text).map((ref) => ref.name.split("/")[0]));
       if (sent !== false) return;
       composerRef.current?.restore(text);
       if (sessionIdRef.current === sidAtSend && attachmentsToSend.length > 0) {
@@ -3082,7 +3137,7 @@ export function AgentChatPanel() {
   };
 
   const sendPrompt = (text: string) => {
-    if ((busy && !preemptable) || connection !== "open") return;
+    if (scopeBlocked || (knowledgeScope?.strict && knowledgeScope.mode === "auto") || (busy && !preemptable) || connection !== "open") return;
     void sendMessage({
       message: text,
       model: currentModel?.id,
@@ -3365,7 +3420,7 @@ export function AgentChatPanel() {
                   <span className="truncate">
                     {activeSession?.model
                       ? `模型 ${activeSession.model.split("/").pop()}`
-                      : "知识检索 · 联网搜索 · 沙箱执行"}
+                      : knowledgeScope?.strict ? "仅依据指定资料回答" : knowledgeScope?.mode === "off" ? "联网搜索 · 沙箱执行" : "知识检索 · 联网搜索 · 沙箱执行"}
                   </span>
                   {activeSession ? (
                     <span className="shrink-0 text-muted-faint">
@@ -3427,7 +3482,7 @@ export function AgentChatPanel() {
                   加载历史消息…
                 </div>
               ) : empty ? (
-                <WelcomeGuide onSelectPrompt={sendPrompt} />
+                <WelcomeGuide onSelectPrompt={sendPrompt} knowledgeOff={knowledgeScope?.mode === "off"} />
               ) : (
                 <>
                   {/* 子 agent 吉祥物的共享渐变 <defs>：页面只挂一次，实例只引用 id */}
@@ -3437,6 +3492,7 @@ export function AgentChatPanel() {
                       key={t.key}
                       userMessage={t.user}
                       assistant={t.assistant}
+                      libraryNames={directory.names}
                       isLastTurn={i === turns.length - 1}
                       sessionCitations={sessionCitations}
                       onStopSubagent={stopSubagent}
@@ -3492,6 +3548,12 @@ export function AgentChatPanel() {
               </div>
             ) : null}
 
+            {!scopeLoading && refWarning && <p role="status" className="mb-2 text-xs text-amber-800">{refWarning}</p>}
+            {!scopeLoading && (!knowledgeScope || scopeUnavailable) && (
+              <p role="alert" className="mb-2 text-xs text-amber-800">
+                {scopeUnavailable ? "所选知识库已删除或无权访问" : "未能恢复知识库范围"}，请重新选择范围后发送。
+              </p>
+            )}
             {/* 后台任务胶囊：悬浮在输入框卡片上方居中（有后台任务才出现） */}
             <BackgroundTasksCapsule
               items={runningSubagents}
@@ -3544,7 +3606,7 @@ export function AgentChatPanel() {
                       ? "正在连接服务…"
                       : /* 窄屏放不下换行提示，只留前半句 */ (
                         <>
-                          输入问题，@ 引用文件，Enter 发送
+                          输入问题，@ 引用文件或知识库，Enter 发送
                           <span className="hidden sm:inline">，Shift+Enter 换行</span>
                         </>
                       )
@@ -3552,6 +3614,7 @@ export function AgentChatPanel() {
                 onChange={(state) => {
                   setSlashQuery(state.slashQuery);
                   setAtQuery(state.atQuery);
+                  setDraftText(state.text);
                   setHasQuestion(state.hasQuestion);
                 }}
                 onMenuKeyDown={handleMenuKeyDown}
@@ -3564,7 +3627,6 @@ export function AgentChatPanel() {
 
               <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
                 <div className="flex min-w-0 items-center">
-                  {/* 左下角只留这一个加号：附件 / 文件 / 技能 / MCP / 功能都在它的菜单里 */}
                   <ComposerPlusMenu
                     label="添加上下文"
                     sections={plusSections}
@@ -3578,6 +3640,14 @@ export function AgentChatPanel() {
                     }
                     onResumeInput={() => composerRef.current?.focus()}
                     onOpen={refreshMentionable}
+                  />
+                  <KnowledgeScopePicker
+                    key={sessionId}
+                    value={knowledgeScope}
+                    onChange={setKnowledgeScope}
+                    directory={directory}
+                    preferences={preferences}
+                    disabled={scopeLoading}
                   />
                   <input
                     ref={fileInputRef}
@@ -3622,10 +3692,10 @@ export function AgentChatPanel() {
                     <button
                       type="button"
                       onClick={submit}
-                      disabled={!hasQuestion || !connected || attachmentsLocked}
+                      disabled={!hasQuestion || !connected || attachmentsLocked || scopeBlocked || !!refWarning}
                       className={cn(
                         "flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all sm:h-7 sm:w-7",
-                        !hasQuestion || !connected || attachmentsLocked
+                        !hasQuestion || !connected || attachmentsLocked || scopeBlocked || refWarning
                           ? "cursor-not-allowed bg-gray-100 text-muted-subtle"
                           : "bg-primary text-white shadow-xs hover:bg-primary-deep active:scale-95 cursor-pointer",
                       )}
@@ -3668,4 +3738,3 @@ export function AgentChatPanel() {
     </section>
   );
 }
-

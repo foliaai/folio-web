@@ -237,6 +237,22 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return payload.data;
 }
 
+export interface KnowledgeAsset {
+  kind: "file" | "folder";
+  id: string;
+  label: string;
+  kb_id: string;
+  kb_name: string;
+  parent?: string;
+}
+
+export async function searchKnowledgeAssets(query: string, ids: string[], signal: AbortSignal) {
+  const data = await requestJson<{ items: KnowledgeAsset[] }>("/api/knowledge/base/mentions", {
+    method: "POST", signal, body: JSON.stringify({ query, knowledge_base_ids: ids }),
+  });
+  return data.items;
+}
+
 /** 拉取可访问的知识库列表（个人 + 所在团队 + 公共） */
 export async function fetchKnowledgeBases(): Promise<{
   knowledgeBases: KnowledgeBaseInfo[];
@@ -617,4 +633,3 @@ export async function renameFolder(
     }
   );
 }
-

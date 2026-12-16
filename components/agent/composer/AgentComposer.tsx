@@ -22,7 +22,7 @@
  * - 草稿按会话存（lib/composerDraft，做法照 ZCode）：每次内容变化把全文存进 localStorage，刷新、
  *   切走再回来还在；换了会话（draftKey 变了）输入框就换成那个会话自己的草稿，里面的引用变回 pill。
  *
- * 与知识库那套的差别：@ 引用的是工作区里的文件（知识库 @ 的是知识库里的文件，各自一套）、
+ * 首页 @ 将工作区与知识库资料保留在各自的行内位置，
  * 没有单行 / 多行布局切换；pill 不设字号（随输入框的 14.5px）。
  *
  * 键位：
@@ -147,13 +147,14 @@ const SLASH_BEFORE_CARET = /(?:^|\s|\u00A0)(\/[^\s/]*)$/;
 // 如 qq.com）时不触发——那是在写邮箱或网址
 const AT_BEFORE_CARET = /(^|[\s\u00A0\p{Script=Han}\u3000-\u303f\uff00-\uffef])@([^\s@/$#]*)$/u;
 const LOOKS_LIKE_MAIL = /\S\.\S/;
+const FILE_EXTENSION = /\.(pdf|docx?|xlsx?|pptx?|csv|txt|md|html?|png|jpe?g)$/i;
 const HAN_CHAR = /\p{Script=Han}/u;
 
 /** 光标前是不是「@」触发词；是就返回已输入的过滤字（刚敲下 @ 时是空串），不是返回 null */
 function matchAtTrigger(textBefore: string): string | null {
   const m = textBefore.match(AT_BEFORE_CARET);
   if (!m) return null;
-  if (HAN_CHAR.test(m[1]) && LOOKS_LIKE_MAIL.test(m[2])) return null;
+  if (HAN_CHAR.test(m[1]) && LOOKS_LIKE_MAIL.test(m[2]) && !FILE_EXTENSION.test(m[2])) return null;
   return m[2];
 }
 

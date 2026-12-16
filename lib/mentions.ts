@@ -11,6 +11,7 @@
  *   MCP 工具    [@显示名/工具](mcp://<服务>/<工具>)
  *   工作区文件  [@文件名](file://<文件 ID>)
  *   工作区分组  [@组名](folder://<upload|agent>)
+ *   知识资料    [@名称](kb://<库ID>[/file/<文件ID> 或 /folder/<目录ID>])
  *
  * - 显示名只给人看，以链接里的标识为准；标识不合法的引用当普通文字；
  * - 文件与分组的显示名里可以有方括号：写进链接时 \ [ ] 转义，读出来时还原
@@ -20,7 +21,8 @@
  * - 会话标题取去掉引用后的问题文字。
  */
 
-export type MentionKind = "skill" | "mcp" | "mcp_tool" | "file" | "folder";
+export type KnowledgeKind = "kb" | "kb_folder" | "kb_file";
+export type MentionKind = "skill" | "mcp" | "mcp_tool" | "file" | "folder" | KnowledgeKind;
 
 export interface Mention {
   kind: MentionKind;
@@ -34,7 +36,8 @@ export interface Mention {
 
 // 引用的写法：[$名字](skill://标识) / [@名字](mcp://标识) / [@名字](file://标识) / [@名字](folder://标识)。
 // 显示名里的 \ 加一个字符是转义（不这样写就不能有 ] 和换行）；链接里不能有 )、\ 和空白
-const MENTION_RE = /\[(\$|@)((?:\\.|[^\\\]\n])+)\]\(((?:skill|mcp|file|folder):\/\/[^)\\\s]+)\)/g;
+const MENTION_RE = /\[(\$|@)((?:\\.|[^\\\]\n])+)\]\(((?:skill|mcp|file|folder|kb):\/\/[^)\\\s]+)\)/g;
+const KB_TARGET_RE = /^kb:\/\/([A-Za-z0-9_-]{1,64}(?:\/(file|folder)\/[A-Za-z0-9_-]{1,64})?)$/;
 // 技能名（与 skill-server 的校验一致）
 const SKILL_TARGET_RE = /^skill:\/\/([a-z][a-z0-9_-]{0,63})$/;
 // MCP 服务标识与工具名（与外部工具全名 mcp_<服务>__<工具> 的各段同一条规则）
@@ -86,6 +89,11 @@ function parseMention(sign: string, label: string, target: string): Mention | nu
     const skill = SKILL_TARGET_RE.exec(target);
     return skill ? { kind: "skill", label: label.trim(), name: skill[1] } : null;
   }
+  const kb = KB_TARGET_RE.exec(target);
+  if (kb) return {
+    kind: kb[2] === "file" ? "kb_file" : kb[2] === "folder" ? "kb_folder" : "kb",
+    name: kb[1], label: unescapeMentionLabel(label),
+  };
   const service = MCP_SERVICE_RE.exec(target);
   if (service) return { kind: "mcp", label: label.trim(), name: service[1] };
   const tool = MCP_TOOL_RE.exec(target);
@@ -98,6 +106,7 @@ function parseMention(sign: string, label: string, target: string): Mention | nu
 
 /** 引用写回文字（输入框里的 pill 序列化时用） */
 export function mentionToText(mention: Mention): string {
+  if (mention.kind.startsWith("kb")) return `[@${escapeMentionLabel(mention.label)}](kb://${mention.name})`;
   if (mention.kind === "skill") return buildSkillMention(mention.label);
   if (mention.kind === "file") return buildFileMention(mention.label, mention.name);
   if (mention.kind === "folder") return buildFolderMention(mention.label, mention.name);
@@ -105,6 +114,15 @@ export function mentionToText(mention: Mention): string {
 }
 
 export type MentionPart = string | Mention;
+
+export function knowledgeMentions(text: string): Mention[] {
+  return parseMentionText(text).filter((part): part is Mention => typeof part !== "string" && part.kind.startsWith("kb"));
+}
+
+export function displayMentions(text: string): string {
+  return parseMentionText(text).map((part) => typeof part === "string" ? part :
+    `${part.kind === "skill" ? "$" : "@"}${part.label}`).join("");
+}
 
 /** 把消息文字切成「文字 + 引用」，保持原顺序；标识不合法的引用留在文字里 */
 export function parseMentionText(text: string): MentionPart[] {
