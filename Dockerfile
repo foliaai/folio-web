@@ -1,4 +1,6 @@
-FROM node:22-alpine AS base
+# 基础镜像锁 digest：镜像加速站对漂移 tag 的旧 digest 会 404（2026-12-16 JP docker 构建同源风险），
+# 升级基础镜像时换这里的 digest
+FROM node:22-alpine@sha256:c6834eda01ece9cb38a4d7fac12d334f212bc6361196d8f2346a79ee2b8677bf AS base
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
