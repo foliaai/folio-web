@@ -20,3 +20,39 @@ export function formatMcpToolName(name: string): string | null {
   const tool = humanize(matched[2]);
   return tool ? `${humanize(matched[1])} · ${tool}` : humanize(matched[1]);
 }
+
+export const knowledgeOperation = (name: string): string | undefined =>
+  /^mcp_folio_knowledge__(list_documents|get_knowledge_base_overview|get_document_info|search_knowledge_base|grep_chunks|read_chunks)$/.exec(name)?.[1];
+
+/** Live tool_call.completed and replay use the same result_brief projection. */
+export const knowledgeTrace = (brief = "") => {
+  if (brief === "知识操作结束" || !brief) {
+    return { summary: "未记录详情", emptyArgs: "未记录输入参数", result: "未记录执行结果" };
+  }
+  if (brief === "严格模式已隐藏调用详情") {
+    return { summary: "严格模式", emptyArgs: "严格模式不展示输入参数", result: "严格模式不展示执行结果" };
+  }
+  try {
+    const result = JSON.parse(brief) as { data: Record<string, unknown> };
+    const data = result.data;
+    const totals = data.totals as { total_files?: number } | undefined;
+    let summary = "已完成";
+    if (typeof data.returned_files === "number") {
+      summary = `返回 ${data.returned_files} 个文件，共 ${data.total_files} 个`;
+    } else if (typeof totals?.total_files === "number") {
+      summary = `共 ${totals.total_files} 个文件`;
+    } else if (typeof data.file_name === "string") {
+      summary = data.file_name;
+    } else if (typeof data.hit_count === "number") {
+      summary = `命中 ${data.hit_count} 个片段`;
+    } else if (typeof data.item_count === "number") {
+      summary = `返回 ${data.item_count} 项`;
+    }
+    if (typeof data.omitted_items === "number") summary += `，省略 ${data.omitted_items} 项`;
+    const paging = typeof data.limit === "number" && typeof data.offset === "number"
+      ? `（limit=${data.limit}，offset=${data.offset}）` : "";
+    return { summary, emptyArgs: `使用默认参数${paging}`, result: JSON.stringify(result, null, 2) };
+  } catch {
+    return { summary: brief, emptyArgs: "无可展示的输入参数", result: brief };
+  }
+};
