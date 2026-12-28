@@ -13,7 +13,7 @@ import { AlertTriangle, Cable, ChevronRight, Globe, Plus, Search, X } from "luci
 import { cn } from "@/lib/utils";
 import type { McpServer } from "@/lib/api/mcp";
 import { ToggleSwitch } from "@/components/mcp/ToggleSwitch";
-import { endpointLabel, formatTimeout, transportLabel } from "@/components/mcp/presenters";
+import { builtinStatus, canManageServer, endpointLabel, formatTimeout, transportLabel } from "@/components/mcp/presenters";
 
 type StatusFilter = "all" | "enabled" | "disabled" | "error";
 
@@ -234,7 +234,7 @@ export function McpServerList({
               <McpServerCard
                 key={server.name}
                 server={server}
-                canManage={canManage}
+                canManage={canManageServer(canManage, server)}
                 toggling={toggling === server.name}
                 onView={onView}
                 onToggle={handleToggle}
@@ -283,7 +283,7 @@ interface McpServerCardProps {
 
 function McpServerCard({ server, canManage, toggling, onView, onToggle }: McpServerCardProps) {
   const remote = server.transport !== "stdio";
-  const endpoint = endpointLabel(server);
+  const endpoint = server.builtin ? "" : endpointLabel(server);
   const connectionFailed = server.status === "error" && Boolean(server.last_error);
 
   const open = () => onView(server.name);
@@ -325,7 +325,7 @@ function McpServerCard({ server, canManage, toggling, onView, onToggle }: McpSer
             </p>
           </div>
           <span className="shrink-0 rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-muted-subtle">
-            {transportLabel(server.transport)}
+            {server.builtin ? "内置 · 只读" : transportLabel(server.transport)}
           </span>
         </div>
 
@@ -350,7 +350,7 @@ function McpServerCard({ server, canManage, toggling, onView, onToggle }: McpSer
             工具 {server.tool_count} 个 · 已启用{" "}
             <span className="font-semibold text-foreground">{server.enabled_tool_count}</span>
           </span>
-          <span className="text-muted-subtle">超时 {formatTimeout(server.timeout_ms)}</span>
+          {!server.builtin && <span className="text-muted-subtle">超时 {formatTimeout(server.timeout_ms)}</span>}
         </div>
 
         {/* 最近一次连接失败的原因（完整内容在详情页） */}
@@ -385,7 +385,7 @@ function McpServerCard({ server, canManage, toggling, onView, onToggle }: McpSer
               !server.enabled ? "text-muted" : connectionFailed ? "text-amber-700" : "text-primary-deep"
             )}
           >
-            {!server.enabled ? "已停用" : connectionFailed ? "已启用 · 连接异常" : "已启用"}
+            {server.builtin ? builtinStatus(server.status) : !server.enabled ? "已停用" : connectionFailed ? "已启用 · 连接异常" : "已启用"}
           </span>
         </div>
         <span className="inline-flex items-center gap-0.5 text-[11px] text-muted transition-colors group-hover:text-primary-deep">

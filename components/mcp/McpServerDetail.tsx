@@ -33,7 +33,7 @@ import {
   type McpServer,
   type McpTool,
 } from "@/lib/api/mcp";
-import { endpointLabel, formatTime, formatTimeout, transportLabel } from "@/components/mcp/presenters";
+import { builtinStatus, canManageServer, endpointLabel, formatTime, formatTimeout, transportLabel } from "@/components/mcp/presenters";
 import { ToggleSwitch } from "@/components/mcp/ToggleSwitch";
 
 interface McpServerDetailProps {
@@ -45,7 +45,7 @@ interface McpServerDetailProps {
   onChanged: () => void;
 }
 
-export function McpServerDetail({ name, canManage, onBack, onEdit, onChanged }: McpServerDetailProps) {
+export function McpServerDetail({ name, canManage: admin, onBack, onEdit, onChanged }: McpServerDetailProps) {
   const [data, setData] = useState<{ server: McpServer; tools: McpTool[] } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +60,7 @@ export function McpServerDetail({ name, canManage, onBack, onEdit, onChanged }: 
       }
       setError(null);
       try {
-        setData(await fetchMcpServer(name));
+        setData(await fetchMcpServer(name, true));
       } catch (e: unknown) {
         setError(e instanceof Error ? e.message : "加载 MCP 服务详情失败");
       } finally {
@@ -134,6 +134,7 @@ export function McpServerDetail({ name, canManage, onBack, onEdit, onChanged }: 
   };
 
   const server = data?.server;
+  const canManage = !!server && canManageServer(admin, server);
   const remote = server ? server.transport !== "stdio" : true;
   const enabledTools = data?.tools.filter((tool) => tool.enabled).length ?? 0;
 
@@ -206,7 +207,7 @@ export function McpServerDetail({ name, canManage, onBack, onEdit, onChanged }: 
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
                       <span className="font-mono break-all text-muted">{server.name}</span>
                       <span className="rounded-md bg-gray-100 px-1.5 py-0.5 font-medium text-muted-subtle">
-                        {transportLabel(server.transport)}
+                        {server.builtin ? "平台内置 · 只读" : transportLabel(server.transport)}
                       </span>
                       <span
                         className={cn(
@@ -220,7 +221,7 @@ export function McpServerDetail({ name, canManage, onBack, onEdit, onChanged }: 
                             !server.enabled ? "bg-gray-400" : server.status === "error" ? "bg-amber-500" : "bg-primary"
                           )}
                         />
-                        {!server.enabled ? "已停用" : server.status === "error" ? "已启用 · 连接异常" : "已启用"}
+                        {server.builtin ? builtinStatus(server.status) : !server.enabled ? "已停用" : server.status === "error" ? "已启用 · 连接异常" : "已启用"}
                       </span>
                     </div>
                   </div>
@@ -292,7 +293,7 @@ export function McpServerDetail({ name, canManage, onBack, onEdit, onChanged }: 
               ) : null}
 
               {/* 配置 */}
-              <dl className="grid grid-cols-1 gap-x-8 gap-y-4 pt-4 sm:grid-cols-2">
+              {!server.builtin && <dl className="grid grid-cols-1 gap-x-8 gap-y-4 pt-4 sm:grid-cols-2">
                 <InfoItem label={remote ? "端点地址" : "启动命令"}>
                   <p className="font-mono text-xs break-all text-foreground">{endpointLabel(server) || "—"}</p>
                   {remote ? <p className="mt-0.5 text-[11px] text-muted">出于安全，地址里的密钥已被遮盖</p> : null}
@@ -334,7 +335,7 @@ export function McpServerDetail({ name, canManage, onBack, onEdit, onChanged }: 
                 <InfoItem label="创建者">
                   <span className="font-mono text-xs break-all text-foreground">{server.created_by ?? "—"}</span>
                 </InfoItem>
-              </dl>
+              </dl>}
             </div>
 
             {/* 工具清单 */}
@@ -344,12 +345,13 @@ export function McpServerDetail({ name, canManage, onBack, onEdit, onChanged }: 
                 <h2 className="text-sm font-bold text-foreground">工具（{data.tools.length}）</h2>
               </div>
               <p className="mt-0.5 text-[11px] text-muted">
-                对话里的工具名为 mcp_{server.name}__&lt;工具名&gt;。停用的工具不会出现在对话里。
+                {server.builtin ? "使用 @ 指定知识库、文件或文件夹。只会查询你有权读取的资料。"
+                  : `对话里的工具名为 mcp_${server.name}__<工具名>。停用的工具不会出现在对话里。`}
               </p>
 
               {data.tools.length === 0 ? (
                 <p className="mt-4 rounded-xl border border-dashed border-gray-200 px-4 py-6 text-center text-xs text-muted">
-                  这个服务没有上报任何工具。可以点「刷新工具」重新拉取。
+                  {server.builtin ? "暂未获取到知识工具清单，平台会自动重试。" : "这个服务没有上报任何工具。可以点「刷新工具」重新拉取。"}
                 </p>
               ) : (
                 <ul className="mt-4 divide-y divide-gray-100">
