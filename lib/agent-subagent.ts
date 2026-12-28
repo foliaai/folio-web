@@ -38,6 +38,18 @@ export interface SubagentStep {
   args?: Record<string, unknown>;
   result_brief?: string;
   items_added?: number;
+  /** 因执行预算/重复调用而未实际执行的工具批次 */
+  skipped?: boolean;
+  /** 正文检索的分阶段耗时（仅 search_knowledge_base 步骤存在） */
+  retrieval_timing?: {
+    execution_time_ms?: number;
+    phase_timings?: Record<string, number>;
+    routes?: Array<{
+      route?: string;
+      execution_time_ms?: number;
+      embedding_time_ms?: number;
+    }>;
+  };
   /** 仅旁白：旁白正文 */
   text?: string;
 }
@@ -46,8 +58,46 @@ export interface SubagentStep {
 export interface SubagentStats {
   rounds?: number;
   tool_calls?: number;
+  /** 首页侧总墙钟：父模型发起调用到结果处理完成 */
   time_ms?: number;
+  /** AKS 知识服务内部整轮耗时（与 time_ms 口径不同，二者保留） */
+  aks_time_ms?: number;
+  /** 父侧发起调用到子任务实际开始执行的排队/调度耗时 */
+  subagent_queue_ms?: number;
+  /** 父侧 HTTP/SSE 调用墙钟（含 AKS 内部时间与传输开销） */
+  aks_client_time_ms?: number;
+  /** aks_client_time_ms 扣除临时会话创建与 AKS turn 后的认证/传输/流式消费残余估计 */
+  aks_transport_overhead_ms?: number;
+  /** 引用重排、严格证据过滤和父模型结果格式化耗时 */
+  subagent_result_processing_ms?: number;
+  /** 总墙钟扣除排队、AKS 调用和结果处理后的父侧派发/记账开销估计 */
+  subagent_dispatch_overhead_ms?: number;
   tokens?: number;
+  session_create_time_ms?: number;
+  scope_time_ms?: number;
+  retrieval_time_ms?: number;
+  llm_time_ms?: number;
+  llm_round_ms?: Record<string, number>;
+  llm_first_token_ms_total?: number;
+  llm_first_token_ms_max?: number;
+  tool_time_ms?: number;
+  citation_time_ms?: number;
+  persistence_time_ms?: number;
+  search_calls?: number;
+  search_tool_time_ms_total?: number;
+  search_tool_time_ms_max?: number;
+  retrieval_execution_ms_total?: number;
+  retrieval_execution_ms_max?: number;
+  retrieval_embedding_ms_total?: number;
+  retrieval_planning_ms_total?: number;
+  retrieval_recall_ms_total?: number;
+  retrieval_alignment_ms_total?: number;
+  retrieval_fusion_ms_total?: number;
+  retrieval_rerank_ms_total?: number;
+  budget_stop_reason?: string;
+  trace_id?: string;
+  /** `catalog` 表示后端确定性知识目录答案（元数据出处，不是正文证据） */
+  answer_kind?: string;
 }
 
 /**
