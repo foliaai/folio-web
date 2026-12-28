@@ -150,6 +150,7 @@ import {
 import { displayMentions, hasQuestionText, knowledgeMentions, parseMentionText } from "@/lib/mentions";
 import { agentDraftKey, draftScopeOf } from "@/lib/composerDraft";
 import { flowBlocksOf } from "@/lib/agent-flow";
+import { formatSeconds, toolTimingLabel } from "@/lib/agent-trace-timing";
 import type {
   AgentAttachmentMeta,
   AgentSegment,
@@ -222,10 +223,6 @@ function extractThinkRollingPreview(thinking: string, maxLen = 110): string {
   const clean = cleanThinkText(thinking);
   if (clean.length <= maxLen) return clean;
   return "…" + clean.slice(-maxLen);
-}
-
-function formatSeconds(ms: number): string {
-  return `${(ms / 1000).toFixed(1)}s`;
 }
 
 function TraceThinkRow({
@@ -627,9 +624,8 @@ const SUBAGENT_TEXT_HELPERS: SubagentToolTextHelpers = {
 
 function traceSummaryLabel(
   thinkingMs: number,
-  toolMs: number,
   thinkCount: number,
-  toolCount: number,
+  tools: AgentToolCall[],
   inflight: boolean,
   runningTool: AgentToolCall | undefined,
 ): string {
@@ -638,14 +634,16 @@ function traceSummaryLabel(
     return "正在推理与生成…";
   }
   const parts: string[] = [];
-  if (toolCount > 0) parts.push(`${toolCount} 次工具调用`);
-  if (thinkCount > 0) parts.push(`${thinkCount} 次思考`);
-  if (parts.length === 0) parts.push("推理过程");
-  const totalMs = thinkingMs + toolMs;
-  if (totalMs > 0 && formatSeconds(totalMs) !== "0.0s") {
-    parts.push(formatSeconds(totalMs));
+  if (tools.length > 0) {
+    parts.push(`${tools.length} 次工具调用`);
+    const timing = toolTimingLabel(tools);
+    if (timing) parts.push(timing);
   }
-  return parts.join(" · ");
+  if (thinkCount > 0) {
+    parts.push(`${thinkCount} 次思考`);
+    if (thinkingMs > 0 && formatSeconds(thinkingMs) !== "0.0s") parts.push(formatSeconds(thinkingMs));
+  }
+  return parts.join(" · ") || "推理过程";
 }
 
 /**
@@ -704,12 +702,10 @@ function AgentTraceBlock({
   if (!hasSteps) return null;
 
   const runningTool = [...tools].reverse().find((tc) => tc.status === "running");
-  const toolMs = tools.reduce((sum, tc) => sum + (tc.timeMs ?? 0), 0);
   const summary = traceSummaryLabel(
     first ? (message.thinkingMs ?? 0) : 0,
-    toolMs,
     thinkCount,
-    tools.length,
+    tools,
     active,
     runningTool,
   );

@@ -68,6 +68,8 @@ export interface AgentToolCall {
   status: "running" | "done";
   resultBrief?: string;
   timeMs?: number;
+  /** 相对于当前轮次起点的实际执行起始时间；旧记录没有该字段。 */
+  startOffsetMs?: number;
   /** 子 agent 行状态（ask_knowledge_agent / ask_research_agent；subagent.* 帧填充，回放从落库 subagent 还原） */
   subagent?: SubagentState;
 }
@@ -175,6 +177,7 @@ export type AgentServerFrame =
         args?: string;
         result_brief?: string;
         time_ms?: number;
+        start_offset_ms?: number | null;
       };
     }
   | {
@@ -264,6 +267,7 @@ export interface AgentPersistedToolCall {
   arguments: Record<string, unknown>;
   result_brief?: string | null;
   time_ms?: number | null;
+  start_offset_ms?: number | null;
   /** 子 agent 的完成记录（仅子 agent 工具有；= subagent.done 去掉 id） */
   subagent?: SubagentRecord;
 }
