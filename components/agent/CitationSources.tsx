@@ -7,6 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import type { WebSource } from "@/lib/agent-chat-types";
 import type { Citation } from "@/lib/chat-types";
+import { isCatalogMetadataCitation } from "@/lib/citation-metadata";
 import { openFilePreview } from "@/lib/file-preview";
 import { cn } from "@/lib/utils";
 
@@ -157,6 +158,7 @@ const SourceGroup = ({ sources }: { sources: Source[] }) => {
 export const CitationSources = ({ citations, webSources, libraryNames }: CitationSourcesProps) => {
   const docs = new Map<string, DocumentSource>();
   for (const doc of citations ?? []) {
+    if (isCatalogMetadataCitation(doc)) continue;
     const id = doc.document_id || doc.file_id || doc.file_name;
     if (!id || (!doc.file_name && !doc.file_id)) continue;
     const kb = doc.knowledge_base_id ?? "";

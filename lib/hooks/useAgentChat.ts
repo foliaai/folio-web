@@ -140,6 +140,7 @@ function fromPersistedMessage(m: AgentMessageItem): UiAgentMessage {
     status: "done" as const,
     resultBrief: tc.result_brief ?? undefined,
     timeMs: tc.time_ms ?? undefined,
+    startOffsetMs: tc.start_offset_ms ?? undefined,
     // 子 agent 记录（= subagent.done 去掉 id）还原成行状态；旧消息无此字段
     subagent: tc.subagent ? subagentStateFromRecord(tc.subagent) : undefined,
   }));
@@ -495,7 +496,7 @@ export function useAgentChat(): UseAgentChatResult {
         }
 
         case "tool_call.completed": {
-          const { id, result_brief, time_ms, args } = frame.data;
+          const { id, result_brief, time_ms, start_offset_ms, args } = frame.data;
           patchInflight((m) => ({
             ...m,
             toolCalls: m.toolCalls.map((tc) =>
@@ -507,6 +508,7 @@ export function useAgentChat(): UseAgentChatResult {
                     argsText: args || tc.argsText,
                     resultBrief: result_brief ?? tc.resultBrief,
                     timeMs: time_ms ?? tc.timeMs,
+                    startOffsetMs: start_offset_ms ?? tc.startOffsetMs,
                   }
                 : tc
             ),

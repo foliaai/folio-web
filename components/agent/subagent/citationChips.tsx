@@ -2,6 +2,7 @@
 
 /**
  * 正文里的 [cN] → 引用 chip 的渲染逻辑 —— 复制件
+ * （文件/目录元数据引用同样按 MarkdownAnswer 的口径隐藏，不在正文重复展示）
  *
  * 复制自 components/knowledge/MarkdownAnswer.tsx 约 41–128 行
  * （CHUNK_REF_RE / splitTextToChips / mapChildren）与约 171–196 行
@@ -18,6 +19,7 @@ import { Children } from "react";
 import type { ReactNode } from "react";
 import { CitationChip } from "@/components/knowledge/CitationChip";
 import type { Citation } from "@/lib/chat-types";
+import { isMetadataCitation } from "@/lib/citation-metadata";
 
 // 匹配 `[cN]`（c + 1-6 位纯数字）—— 照搬 MarkdownAnswer.CHUNK_REF_RE
 export const CHUNK_REF_RE = /\[c\d{1,6}\]/gi;
@@ -86,6 +88,11 @@ export function splitTextToChips(
           );
         }
       }
+    }
+    // 文件/目录元数据不是正文证据：底部来源负责展示，内联处不重复渲染 chip。
+    if (citation && isMetadataCitation(citation)) {
+      lastIndex = match.index + match[0].length;
+      continue;
     }
     parts.push(
       <CitationChip

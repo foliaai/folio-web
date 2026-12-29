@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchMcpServer, fetchMcpServers } from "@/lib/api/mcp";
+import { mentionable } from "@/components/mcp/presenters";
 import { fetchSkills } from "@/lib/api/skills";
 import {
   mcpToolParts,
@@ -33,13 +34,13 @@ async function loadSkills(): Promise<SlashItem[]> {
 
 async function loadMcps(): Promise<McpGroup[]> {
   const { servers } = await fetchMcpServers();
-  const usable = servers.filter((s) => s.enabled && s.enabled_tool_count > 0);
+  const usable = servers.filter(mentionable);
   const details = await Promise.all(
     usable.map((s) => fetchMcpServer(s.name).catch(() => null)),
   );
     // 单个服务的详情拉失败只缺它那一组，不连累其他服务
     return details.flatMap((detail) => {
-      if (!detail) return [];
+      if (!detail || detail.server.builtin) return [];
       const server = detail.server;
       // 管理员起的显示名（「元器件知识图谱」），没有才退回标识
       const serviceLabel = server.display_name || server.name;

@@ -59,10 +59,16 @@ function GrepSearchIcon({ className }: { className?: string }) {
 export function getKnowledgeToolFriendlyName(name?: string): string {
   if (!name) return "";
   switch (name) {
+    case "list_documents":
+      return "列出知识库文件";
+    case "get_knowledge_base_overview":
+      return "统计知识库";
+    case "get_document_info":
+      return "查看文件信息";
     case "search_knowledge_base":
       return "检索";
     case "grep_chunks":
-      return "Grep";
+      return "关键词检索";
     case "skeleton":
       return "大纲";
     case "drill_down":

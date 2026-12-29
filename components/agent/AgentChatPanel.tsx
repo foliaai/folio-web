@@ -150,6 +150,7 @@ import {
 import { displayMentions, hasQuestionText, knowledgeMentions, parseMentionText } from "@/lib/mentions";
 import { agentDraftKey, draftScopeOf } from "@/lib/composerDraft";
 import { flowBlocksOf } from "@/lib/agent-flow";
+import { formatSeconds, toolTimingLabel } from "@/lib/agent-trace-timing";
 import type {
   AgentAttachmentMeta,
   AgentSegment,
@@ -159,7 +160,8 @@ import type {
 import { BrandAvatar } from "@/components/ui/BrandAvatar";
 import { ContextRing } from "@/components/ui/ContextRing";
 import { copyText } from "@/lib/clipboard";
-import { formatMcpToolName } from "@/lib/mcp-tool-name";
+import { formatMcpToolName, knowledgeOperation, knowledgeTrace } from "@/lib/mcp-tool-name";
+import { getKnowledgeToolFriendlyName } from "@/components/agent/subagent/knowledgeToolDisplay";
 import { cn, humanSize } from "@/lib/utils";
 
 /** 对话主内容最大宽度，居中排版（与 KnowledgeChatPanel 一致的阅读列宽） */
@@ -221,10 +223,6 @@ function extractThinkRollingPreview(thinking: string, maxLen = 110): string {
   const clean = cleanThinkText(thinking);
   if (clean.length <= maxLen) return clean;
   return "…" + clean.slice(-maxLen);
-}
-
-function formatSeconds(ms: number): string {
-  return `${(ms / 1000).toFixed(1)}s`;
 }
 
 function TraceThinkRow({
@@ -303,6 +301,8 @@ function TraceThinkRow({
 // ---------------------------------------------------------------------------
 
 function getToolFriendlyName(name: string): string {
+  const knowledge = knowledgeOperation(name);
+  if (knowledge) return getKnowledgeToolFriendlyName(knowledge);
   switch (name) {
     case "web_search":
       return "联网搜索";
@@ -330,6 +330,21 @@ function getToolFriendlyName(name: string): string {
       return formatMcpToolName(name) ?? name;
   }
 }
+
+const ToolName = ({ name }: { name: string }) => {
+  const label = getToolFriendlyName(name);
+  const operation = knowledgeOperation(name) ?? name;
+  return (
+    <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[13px] font-medium [overflow-wrap:anywhere]">
+      <span>{label}</span>
+      {label !== operation && (
+        <code title={name} className="font-mono text-[11px] font-normal text-muted-subtle">
+          {operation}
+        </code>
+      )}
+    </span>
+  );
+};
 
 function getToolIcon(name: string) {
   if (name.startsWith("mcp_")) return Plug;
@@ -398,10 +413,12 @@ function ToolResultBox({
   label,
   content,
   emptyText,
+  scrollable = false,
 }: {
   label: string;
   content: string;
   emptyText?: string;
+  scrollable?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -429,7 +446,7 @@ function ToolResultBox({
   }
 
   const needsTruncation =
-    !expanded && lines.length > TOOL_RESULT_TRUNCATE_THRESHOLD;
+    !scrollable && !expanded && lines.length > TOOL_RESULT_TRUNCATE_THRESHOLD;
   const headCount = Math.ceil(TOOL_RESULT_TRUNCATE_THRESHOLD / 2);
   const tailCount = Math.floor(TOOL_RESULT_TRUNCATE_THRESHOLD / 2);
   const hiddenCount = needsTruncation
@@ -465,7 +482,8 @@ function ToolResultBox({
           )}
         </button>
       </div>
-      <div className="px-3 py-2 font-mono text-xs leading-relaxed text-foreground/80 whitespace-pre-wrap break-words">
+      <div className={cn("px-3 py-2 font-mono text-xs leading-relaxed text-foreground/80 whitespace-pre-wrap [overflow-wrap:anywhere]",
+        scrollable && "max-h-80 overflow-y-auto")}>
         {displayLines.map((line, i) =>
           line === "__TRUNCATION_MARKER__" ? (
             <div
@@ -496,8 +514,9 @@ function TraceToolRow({ tc }: { tc: AgentToolCall }) {
   const [open, setOpen] = useState(false);
   const running = tc.status === "running";
   const Icon = getToolIcon(tc.name);
-  const friendlyName = getToolFriendlyName(tc.name);
-  const toolSummary = extractToolSummary(tc);
+  const knowledge = knowledgeOperation(tc.name);
+  const trace = knowledge && !running ? knowledgeTrace(tc.resultBrief) : null;
+  const toolSummary = trace?.summary ?? extractToolSummary(tc);
 
   let argsPreview = "";
   // code_execute 的参数主体就是代码:整包 JSON 展示时字符串值内换行会被转义成
@@ -516,7 +535,7 @@ function TraceToolRow({ tc }: { tc: AgentToolCall }) {
           code: rec.code,
           stdin: typeof rec.stdin === "string" && rec.stdin.trim() ? rec.stdin : undefined,
         };
-      } else {
+      } else if (!trace || !rec || Object.keys(rec).length > 0) {
         argsPreview = JSON.stringify(parsed, null, 2);
       }
     } catch {
@@ -526,9 +545,12 @@ function TraceToolRow({ tc }: { tc: AgentToolCall }) {
 
   return (
     <div className="w-full">
-      <div
-        className="group flex w-full items-center gap-2 py-1.5 pr-2 select-none cursor-pointer"
-        onClick={() => !running && setOpen((v) => !v)}
+      <button
+        type="button"
+        disabled={running}
+        aria-expanded={open}
+        className="group flex w-full items-center gap-2 rounded py-1.5 pr-2 text-left select-none enabled:cursor-pointer focus-visible:ring-2 focus-visible:ring-primary"
+        onClick={() => setOpen((v) => !v)}
       >
         {running ? (
           <Icon className="h-4 w-4 shrink-0 text-primary animate-pulse" />
@@ -540,31 +562,22 @@ function TraceToolRow({ tc }: { tc: AgentToolCall }) {
             <ChevronRight className="h-4 w-4 shrink-0 text-muted-faint hidden group-hover:flex transition-transform duration-150" />
           </>
         )}
-        <span
-          className={cn(
-            "shrink-0 text-[13px] font-medium leading-normal transition-colors",
-            running
-              ? "text-primary-deep"
-              : "text-foreground/85 group-hover:text-foreground",
-          )}
-        >
-          {friendlyName}
-        </span>
-        <span className="text-muted-faint select-none">·</span>
-        <span
-          className="truncate text-muted-subtle text-xs font-mono leading-normal transition-colors group-hover:text-muted"
-          title={toolSummary}
-        >
-          {running ? "调用中…" : toolSummary}
+        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span className={cn("min-w-0", running ? "text-primary-deep" : "text-foreground/85 group-hover:text-foreground")}>
+            <ToolName name={tc.name} />
+          </span>
+          <span className="min-w-0 truncate text-xs text-muted-subtle group-hover:text-muted" title={toolSummary}>
+            {running ? "调用中…" : toolSummary}
+          </span>
         </span>
         {!running && tc.timeMs != null && formatSeconds(tc.timeMs) !== "0.0s" ? (
           <span className="shrink-0 text-xs text-muted-faint tabular-nums leading-normal">
             {formatSeconds(tc.timeMs)}
           </span>
         ) : null}
-      </div>
+      </button>
 
-      {open && (argsPreview || codeArgs || tc.resultBrief) ? (
+      {open && (argsPreview || codeArgs || tc.resultBrief || trace) ? (
         <div className="my-1.5 ml-2 mr-1 space-y-2">
           {codeArgs ? (
             <>
@@ -573,12 +586,13 @@ function TraceToolRow({ tc }: { tc: AgentToolCall }) {
                 <ToolResultBox label="标准输入 stdin" content={codeArgs.stdin} />
               ) : null}
             </>
-          ) : argsPreview ? (
-            <ToolResultBox label="输入参数" content={argsPreview} />
+          ) : argsPreview || trace ? (
+            <ToolResultBox label="输入参数" content={argsPreview} emptyText={trace?.emptyArgs} />
           ) : null}
           <ToolResultBox
             label="执行结果"
-            content={tc.resultBrief ?? ""}
+            content={trace?.result ?? tc.resultBrief ?? ""}
+            scrollable={!!trace}
             emptyText="（工具未返回结果）"
           />
         </div>
@@ -610,9 +624,8 @@ const SUBAGENT_TEXT_HELPERS: SubagentToolTextHelpers = {
 
 function traceSummaryLabel(
   thinkingMs: number,
-  toolMs: number,
   thinkCount: number,
-  toolCount: number,
+  tools: AgentToolCall[],
   inflight: boolean,
   runningTool: AgentToolCall | undefined,
 ): string {
@@ -621,14 +634,16 @@ function traceSummaryLabel(
     return "正在推理与生成…";
   }
   const parts: string[] = [];
-  if (toolCount > 0) parts.push(`${toolCount} 次工具调用`);
-  if (thinkCount > 0) parts.push(`${thinkCount} 次思考`);
-  if (parts.length === 0) parts.push("推理过程");
-  const totalMs = thinkingMs + toolMs;
-  if (totalMs > 0 && formatSeconds(totalMs) !== "0.0s") {
-    parts.push(formatSeconds(totalMs));
+  if (tools.length > 0) {
+    parts.push(`${tools.length} 次工具调用`);
+    const timing = toolTimingLabel(tools);
+    if (timing) parts.push(timing);
   }
-  return parts.join(" · ");
+  if (thinkCount > 0) {
+    parts.push(`${thinkCount} 次思考`);
+    if (thinkingMs > 0 && formatSeconds(thinkingMs) !== "0.0s") parts.push(formatSeconds(thinkingMs));
+  }
+  return parts.join(" · ") || "推理过程";
 }
 
 /**
@@ -687,12 +702,10 @@ function AgentTraceBlock({
   if (!hasSteps) return null;
 
   const runningTool = [...tools].reverse().find((tc) => tc.status === "running");
-  const toolMs = tools.reduce((sum, tc) => sum + (tc.timeMs ?? 0), 0);
   const summary = traceSummaryLabel(
     first ? (message.thinkingMs ?? 0) : 0,
-    toolMs,
     thinkCount,
-    tools.length,
+    tools,
     active,
     runningTool,
   );
@@ -700,22 +713,25 @@ function AgentTraceBlock({
   return (
     <div className="w-full text-sm">
       {/* 极简折叠头 */}
-      <div
-        className="flex w-full items-center py-1.5 text-left text-muted select-none cursor-pointer"
+      <button
+        type="button"
+        aria-expanded={open}
+        className="flex w-full flex-wrap items-center gap-x-2 rounded py-1.5 text-left text-muted select-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary"
         onClick={() => {
           userToggled.current = true;
           setOpen((v) => !v);
         }}
       >
-        <div className="flex min-w-0 items-center gap-1.5 pr-2">
+        <span className="flex min-w-0 items-center gap-1.5">
           {active ? (
             <Loader2 className="h-4 w-4 animate-spin text-primary shrink-0" />
-          ) : null}
-          <span className="truncate font-normal text-sm text-muted-foreground transition-colors">
+          ) : open ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
+          <span className="min-w-0 break-words font-normal text-sm text-muted-foreground tabular-nums transition-colors">
             {summary}
           </span>
-        </div>
-      </div>
+        </span>
+        {!open && !active && tools.length === 1 && <ToolName name={tools[0].name} />}
+      </button>
 
       {/* 展开的平铺步骤列表（按段顺序：思考→工具→再思考→工具…交错） */}
       {open ? (
