@@ -822,6 +822,12 @@ export function useKnowledgeChat(
             ...(frame.data.recall_stats
               ? { recall_stats: frame.data.recall_stats }
               : {}),
+            ...(frame.data.retrieval_timing
+              ? { retrieval_timing: frame.data.retrieval_timing }
+              : {}),
+            ...(frame.data.skipped != null
+              ? { skipped: frame.data.skipped }
+              : {}),
             ...(frame.data.time_ms != null
               ? { time_ms: frame.data.time_ms }
               : {}),

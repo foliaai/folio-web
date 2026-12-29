@@ -6,7 +6,8 @@
  * 在 react-markdown 之上叠加两件事：
  *   1. LaTeX：通过 `remark-math` + `rehype-katex` 支持 $...$ 与 $$...$$
  *      （equation 类型的 chunk 在后端被切成 text + LaTeX 语法，这里就能渲染）。
- *   2. 内联引用：扫描所有文本节点中的引用占位符，替换为 `<CitationChip />`。
+ *   2. 内联引用：扫描所有文本节点中的引用占位符，正文 chunk 替换为 `<CitationChip />`；
+ *      文件/目录元数据引用不在正文重复展示，统一由底部来源承担。
  *
  * 引用占位符单一格式：`[cN]` 短 alias（如 `[c1]` `[c12]`）。后端 prompt 强制
  * LLM 用这种形式；alias 在每条 message.citations 里通过 `citation.alias` 字段
@@ -36,6 +37,7 @@ import {
   mermaidCodeText,
 } from "@/components/ui/MermaidBlock";
 import type { Citation } from "@/lib/chat-types";
+import { isMetadataCitation } from "@/lib/citation-metadata";
 
 // 匹配 `[cN]`（c + 1-6 位纯数字）
 const CHUNK_REF_RE = /\[c\d{1,6}\]/gi;
@@ -95,6 +97,11 @@ function splitTextToChips(
           );
         }
       }
+    }
+    // 文件/目录元数据不是正文证据：底部来源负责展示，内联处不重复渲染 chip。
+    if (citation && isMetadataCitation(citation)) {
+      lastIndex = match.index + match[0].length;
+      continue;
     }
     parts.push(
       <CitationChip

@@ -38,6 +38,7 @@ import { SkillEditor } from "@/components/skills/SkillEditor";
 import { McpServerList } from "@/components/mcp/McpServerList";
 import { McpServerDetail } from "@/components/mcp/McpServerDetail";
 import { McpServerEditor } from "@/components/mcp/McpServerEditor";
+import { canManageServer } from "@/components/mcp/presenters";
 import { RequireAuth } from "@/components/auth/RequireAuth";
 import { useAuth } from "@/components/auth/AuthProvider";
 
@@ -112,7 +113,7 @@ export default function SkillsPage() {
     if (!opts?.silent) setMcpLoading(true);
     setMcpError(null);
     try {
-      const data = await fetchMcpServers();
+      const data = await fetchMcpServers(true);
       setMcpServers(data.servers);
       setMcpCanManage(data.can_manage);
       mcpLoaded.current = true;
@@ -254,6 +255,8 @@ export default function SkillsPage() {
   // MCP 启停：先改本地状态，失败则回滚并把原因抛给列表显示
   const handleMcpToggle = useCallback(
     async (name: string, enabled: boolean) => {
+      const current = mcpServers.find((s) => s.name === name);
+      if (!current || !canManageServer(mcpCanManage, current)) return;
       setMcpServers((prev) => prev.map((s) => (s.name === name ? { ...s, enabled } : s)));
       try {
         await setMcpServerEnabled(name, enabled);
@@ -263,7 +266,7 @@ export default function SkillsPage() {
         throw e;
       }
     },
-    [loadMcpServers]
+    [loadMcpServers, mcpServers, mcpCanManage]
   );
 
   // MCP 保存：服务端会先真实连接一次。测试连接时取消勾选的工具，保存后逐个停用
@@ -361,6 +364,7 @@ export default function SkillsPage() {
           canManage={mcpCanManage}
           onBack={backToMcpList}
           onEdit={(server) => {
+            if (!canManageServer(mcpCanManage, server)) return;
             setMcpCurrent(server);
             setMcpView("edit");
           }}

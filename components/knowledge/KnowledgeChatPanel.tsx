@@ -72,6 +72,11 @@ import {
   normalizeCitationAnnotation,
   stripHtmlToPlain,
 } from "@/components/knowledge/citationPreviewUtils";
+import {
+  isCatalogMetadataCitation,
+  isFileMetadataCitation,
+  isMetadataCitation,
+} from "@/lib/citation-metadata";
 import type {
   ChatPhase,
   ChatSessionInfo,
@@ -1210,14 +1215,15 @@ function ReferencedDocumentsBlock({
   onOpenAllSources?: (citations: Citation[]) => void;
   className?: string;
 }) {
-  if (!citations || citations.length === 0) return null;
+  const visibleCitations = (citations ?? []).filter((c) => !isCatalogMetadataCitation(c));
+  if (visibleCitations.length === 0) return null;
 
   // 按文档（file_id / file_name / document_id）去重
   const uniqueDocMap = new Map<
     string,
     { name: string; page?: number | null }
   >();
-  for (const c of citations) {
+  for (const c of visibleCitations) {
     const key = docGroupKey(c);
     if (!uniqueDocMap.has(key)) {
       uniqueDocMap.set(key, {
@@ -1241,7 +1247,7 @@ function ReferencedDocumentsBlock({
           <button
             key={`${doc.name}-${i}`}
             type="button"
-            onClick={() => onOpenAllSources?.(citations)}
+            onClick={() => onOpenAllSources?.(visibleCitations)}
             className="group inline-flex max-w-[170px] items-center gap-1 truncate rounded-md border border-hairline bg-gray-50/80 px-2 py-0.5 text-[11px] text-muted transition-all hover:border-primary/40 hover:bg-primary/5 hover:text-primary-deep"
             title={`${doc.name}${typeof doc.page === "number" ? ` (P.${doc.page + 1})` : ""} · 点击查看全部来源`}
           >
@@ -1260,9 +1266,9 @@ function ReferencedDocumentsBlock({
       {overflowCount > 0 ? (
         <button
           type="button"
-          onClick={() => onOpenAllSources?.(citations)}
+          onClick={() => onOpenAllSources?.(visibleCitations)}
           className="group inline-flex items-center gap-0.5 rounded-md border border-primary/20 bg-primary/5 px-1.5 py-0.5 text-[11px] font-medium text-primary-deep transition-all hover:border-primary/40 hover:bg-primary/10 hover:shadow-xs"
-          title={`共 ${uniqueDocs.length} 篇文档，${citations.length} 处引用 · 点击查看全部`}
+          title={`共 ${uniqueDocs.length} 篇文档，${visibleCitations.length} 处引用 · 点击查看全部`}
         >
           <span>+{overflowCount} 篇</span>
           <ArrowUpRight
@@ -1273,7 +1279,7 @@ function ReferencedDocumentsBlock({
       ) : (
         <button
           type="button"
-          onClick={() => onOpenAllSources?.(citations)}
+          onClick={() => onOpenAllSources?.(visibleCitations)}
           className="inline-flex items-center text-primary-deep hover:text-primary transition-colors p-0.5"
           title="查看引用的所有文档片段"
           aria-label="查看引用的所有文档片段"
@@ -1465,9 +1471,13 @@ function ReferencesSidePanel({
   recallStats?: RecallStats;
   onClose: () => void;
 }) {
-  // 按 score 或页码排列，再按文档分组
+  // 按 score 或页码排列，再按文档分组；知识库目录是审计元数据，不是可打开的文档。
+  const visibleCitations = useMemo(
+    () => citations.filter((c) => !isCatalogMetadataCitation(c)),
+    [citations],
+  );
   const docGroups = useMemo(() => {
-    const sorted = [...citations].sort(
+    const sorted = [...visibleCitations].sort(
       showScore
         ? (a, b) => (b.score ?? 0) - (a.score ?? 0)
         : (a, b) => (a.page_index ?? Infinity) - (b.page_index ?? Infinity),
@@ -1498,7 +1508,7 @@ function ReferencesSidePanel({
     });
 
     return order.map((key) => ({ key, ...groups.get(key)! }));
-  }, [citations, showScore]);
+  }, [visibleCitations, showScore]);
 
   return (
     <aside
@@ -1682,7 +1692,9 @@ function DocGroup({
             {doc.fileName}
           </span>
           <span className="ml-1.5 text-[11px] text-muted">
-            · {doc.citations.length} 段引用
+            · {doc.citations.every((c) => isMetadataCitation(c))
+              ? "元数据出处"
+              : `${doc.citations.length} 段引用`}
           </span>
         </div>
         {doc.fileId ? (
@@ -1722,7 +1734,7 @@ function DocGroup({
             const isImage = c.chunk_type === "image";
 
             // 全部来源模式（非搜索结果）：点击跳转到文件中的位置
-            const canNavigate = !showScore && c.file_id;
+            const canNavigate = !showScore && c.file_id && !isMetadataCitation(c);
 
             const handleCitationClick = () => {
               if (!canNavigate || !c.file_id) return;
@@ -1744,9 +1756,11 @@ function DocGroup({
                     onClick={handleCitationClick}
                     className="flex w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[11px] text-muted transition-colors hover:bg-gray-50"
                   >
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
-                      {c.globalIndex}
-                    </span>
+                    {!isMetadataCitation(c) ? (
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
+                        {c.globalIndex}
+                      </span>
+                    ) : null}
                     {typeIcon}
                     {c.section_title ? (
                       <span className="truncate font-medium text-foreground">
@@ -1760,13 +1774,20 @@ function DocGroup({
                   </button>
                 ) : (
                   <div className="flex items-center gap-1.5 text-[11px] text-muted">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
-                      {c.globalIndex}
-                    </span>
+                    {!isMetadataCitation(c) ? (
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
+                        {c.globalIndex}
+                      </span>
+                    ) : null}
                     {typeIcon}
                     {c.section_title ? (
                       <span className="truncate font-medium text-foreground">
                         {c.section_title}
+                      </span>
+                    ) : null}
+                    {!c.section_title && isMetadataCitation(c) ? (
+                      <span className="truncate font-medium text-foreground">
+                        {c.source_type === "file_metadata" ? "文件元数据" : "目录元数据"}
                       </span>
                     ) : null}
                     {pageText ? <span>{pageText}</span> : null}
@@ -2258,8 +2279,9 @@ function ChatTurnBlock({
         cited.add(`c${match[1]}`);
       }
     }
-    if (cited.size === 0) return [];
-    return ownCitations.filter((c) => c.alias && cited.has(c.alias));
+    return ownCitations.filter(
+      (c) => (c.alias && cited.has(c.alias)) || isFileMetadataCitation(c),
+    );
   }, [assistantMessages, ownCitations]);
 
   // 跨 turn 合并 citations（用于 MarkdownAnswer 渲染 [cN] 引用）

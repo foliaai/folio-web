@@ -28,6 +28,8 @@ export interface McpSecretEntryResponse {
 }
 
 export interface McpServer {
+  builtin?: boolean;
+  read_only?: boolean;
   /** 标识，创建后不可改；工具全名为 mcp_<name>__<tool> */
   name: string;
   display_name: string;
@@ -155,13 +157,14 @@ async function request<T>(
 // API
 // ---------------------------------------------------------------------------
 
-export async function fetchMcpServers(): Promise<McpServerListResponse> {
-  return request<McpServerListResponse>("/mcp-servers", {}, "加载 MCP 服务列表失败");
+export async function fetchMcpServers(includeBuiltin = false): Promise<McpServerListResponse> {
+  const path = includeBuiltin ? "/mcp-servers?include_builtin=true" : "/mcp-servers";
+  return request<McpServerListResponse>(path, {}, "加载 MCP 服务列表失败");
 }
 
-export async function fetchMcpServer(name: string): Promise<McpServerDetailResponse> {
+export async function fetchMcpServer(name: string, includeBuiltin = false): Promise<McpServerDetailResponse> {
   return request<McpServerDetailResponse>(
-    `/mcp-servers/${encodeURIComponent(name)}`,
+    `/mcp-servers/${encodeURIComponent(name)}${includeBuiltin ? "?include_builtin=true" : ""}`,
     {},
     "加载 MCP 服务详情失败"
   );

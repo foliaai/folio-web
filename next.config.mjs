@@ -13,7 +13,8 @@ const nextConfig = {
   async rewrites() {
     return [
       {
-        source: "/skill-api/:path*",
+        // Only public Skill APIs belong on the browser proxy.
+        source: "/skill-api/:path((?!internal(?:/|$)).*)?",
         destination: `${skillServiceUrl}/:path*`,
       },
       // 统一认证服务：登录 / 用户资料 / 全局设置。

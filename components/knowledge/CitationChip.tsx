@@ -403,7 +403,11 @@ export function CitationChip({
 
   const hasFullMeta = Boolean(citation?.file_id || citation?.file_name);
   const typeLabel =
-    (citation?.chunk_type && CHUNK_TYPE_LABEL[citation.chunk_type]) || "片段";
+    citation?.source_type === "file_metadata"
+      ? "文件元数据"
+      : citation?.source_type === "catalog_metadata"
+        ? "目录元数据"
+        : (citation?.chunk_type && CHUNK_TYPE_LABEL[citation.chunk_type]) || "片段";
 
   const fileName = citation?.file_name || "未知文件";
   // 片段类型是表格 / 图片 / 文本时标片段类型；类型不明的标这篇文档的文件图标（ZCode 的那一套）
@@ -426,7 +430,14 @@ export function CitationChip({
     e.stopPropagation();
     const fileId = citation?.file_id;
     if (!fileId) return;
-    openFilePreview({ fileId, chunkId: citation?.chunk_id ?? null });
+    const isCatalogCitation =
+      citation?.source_type === "file_metadata" ||
+      citation?.source_type === "catalog_metadata" ||
+      citation?.chunk_id?.startsWith("catalog:") === true;
+    openFilePreview({
+      fileId,
+      chunkId: isCatalogCitation ? null : citation?.chunk_id ?? null,
+    });
   };
 
   const popoverEl =

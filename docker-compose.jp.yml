@@ -9,8 +9,13 @@ services:
     restart: unless-stopped
     ports:
       - "4001:3000"
-    # Next 服务端 rewrite(/auth-api) 转发 auth-server 用 host.docker.internal:8003
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # 仅 Next 服务端 rewrite 使用容器名，浏览器地址仍由 NEXT_PUBLIC_* 配置。
+    networks:
+      - default
+      - folio-backend-jp
     env_file:
       - .env.jp
+
+networks:
+  folio-backend-jp:
+    external: true

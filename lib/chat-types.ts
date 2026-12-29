@@ -35,6 +35,8 @@ export interface Citation {
   file_id?: string | null;
   file_name?: string | null;
   preview?: string | null;
+  /** 目录/文件元数据引用标记；缺省表示正文 chunk 引用 */
+  source_type?: string | null;
   /**
    * Phase B：session 级 chunk alias（`c1` / `c2` / `c10` ...）。
    * LLM 输出里的 `[cN]` 通过该字段反查 citation 元数据。
@@ -45,6 +47,16 @@ export interface Citation {
   /** 图片 chunk 专用：对象存储路径，用于按需请求 presigned URL */
   image_file_path?: string | null;
   bucket_name?: string | null;
+}
+
+export interface RetrievalTiming {
+  execution_time_ms?: number;
+  phase_timings?: Record<string, number>;
+  routes?: Array<{
+    route?: string;
+    execution_time_ms?: number;
+    embedding_time_ms?: number;
+  }>;
 }
 
 export interface ToolCallRecord {
@@ -72,6 +84,10 @@ export interface ToolCallRecord {
   retrieval_params?: Record<string, unknown>;
   /** 检索工具专用：召回链路统计（每路 recalled/aligned/final + 融合/rerank 计数 + chunk_id 截断列表），独立于查询参数 */
   recall_stats?: RecallStats;
+  /** 检索工具专用：正文检索的分阶段耗时与通道向量化耗时 */
+  retrieval_timing?: RetrievalTiming;
+  /** 因执行预算或重复调用而未实际执行 */
+  skipped?: boolean;
   /** 工具调用耗时（毫秒） */
   time_ms?: number;
   /** read_image_chunks 等工具内部子阶段（仅流式进行中） */
@@ -241,6 +257,8 @@ export interface RetrievalChunkPreview {
   knowledge_base_id?: string | null;
   score: number;
   preview?: string | null;
+  /** 目录/文件元数据引用标记；缺省表示正文 chunk 引用 */
+  source_type?: string | null;
   chunk_type?: string | null;
   page_index?: number | null;
   section_title?: string | null;
@@ -357,6 +375,10 @@ export type ServerFrame =
         retrieval_params?: Record<string, unknown>;
         /** 检索工具专用：召回链路统计（独立于查询参数） */
         recall_stats?: RecallStats;
+        /** 检索工具专用：正文检索的分阶段耗时 */
+        retrieval_timing?: RetrievalTiming;
+        /** 因执行预算或重复调用而未实际执行 */
+        skipped?: boolean;
         /** 工具内部调用的子模型（如 read_image_chunks 的 VLM） */
         execution_model?: string | null;
       };

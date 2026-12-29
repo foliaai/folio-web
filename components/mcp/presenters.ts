@@ -5,6 +5,15 @@
 
 import type { McpServer, McpTransport } from "@/lib/api/mcp";
 
+export const canManageServer = (admin: boolean, server: Pick<McpServer, "builtin" | "read_only">) =>
+  admin && !server.builtin && !server.read_only;
+
+export const mentionable = (server: Pick<McpServer, "builtin" | "enabled" | "enabled_tool_count">) =>
+  !server.builtin && server.enabled && server.enabled_tool_count > 0;
+
+export const builtinStatus = (status: McpServer["status"]) =>
+  status === "ok" ? "可用" : status === "error" ? "暂不可用" : "尚未检查";
+
 export const TRANSPORT_OPTIONS: {
   id: McpTransport;
   label: string;
