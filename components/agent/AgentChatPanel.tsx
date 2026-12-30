@@ -82,14 +82,11 @@ import {
 } from "@/components/agent/subagent/SubagentSteps";
 import {
   currentRunningStep,
-  sessionSubagentCitations,
   subagentElapsedText,
   subagentMoodOf,
   subagentStatusText,
-  turnSubagentCitations,
   type RunningSubagentItem,
 } from "@/lib/agent-subagent";
-import type { Citation } from "@/lib/chat-types";
 import { CitationPreviewMarkdown } from "@/components/knowledge/CitationPreviewMarkdown";
 import {
   deleteAgentAttachment,
@@ -150,7 +147,7 @@ import {
 import { displayMentions, hasQuestionText, knowledgeMentions, parseMentionText } from "@/lib/mentions";
 import { agentDraftKey, draftScopeOf } from "@/lib/composerDraft";
 import { flowBlocksOf } from "@/lib/agent-flow";
-import { formatSeconds, toolTimingLabel } from "@/lib/agent-trace-timing";
+import { formatSeconds, phaseLabels, reasoningLabel, toolTimingLabel } from "@/lib/agent-trace-timing";
 import type {
   AgentAttachmentMeta,
   AgentSegment,
@@ -225,15 +222,13 @@ function extractThinkRollingPreview(thinking: string, maxLen = 110): string {
   return "…" + clean.slice(-maxLen);
 }
 
-function TraceThinkRow({
+const TraceThinkRow = ({
   text,
   inflight,
-  thinkingMs,
 }: {
   text: string;
   inflight: boolean;
-  thinkingMs?: number;
-}) {
+}) => {
   const [open, setOpen] = useState(false);
   if (!text && !inflight) return null;
 
@@ -243,8 +238,10 @@ function TraceThinkRow({
 
   return (
     <div className="w-full select-none">
-      <div
-        className="group flex w-full items-center gap-2 py-1 pr-2 cursor-pointer"
+      <button
+        type="button"
+        aria-expanded={open}
+        className="group flex w-full items-center gap-2 py-1 pr-2 text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-primary"
         onClick={() => setOpen((v) => !v)}
       >
         {inflight ? (
@@ -275,12 +272,7 @@ function TraceThinkRow({
             </span>
           </>
         ) : null}
-        {!inflight && thinkingMs != null && formatSeconds(thinkingMs) !== "0.0s" ? (
-          <span className="shrink-0 text-xs text-muted-faint tabular-nums leading-normal">
-            {formatSeconds(thinkingMs)}
-          </span>
-        ) : null}
-      </div>
+      </button>
 
       {open ? (
         <div className="pb-1 pl-6 pr-2 pt-1">
@@ -623,16 +615,11 @@ const SUBAGENT_TEXT_HELPERS: SubagentToolTextHelpers = {
 };
 
 function traceSummaryLabel(
-  thinkingMs: number,
   thinkCount: number,
   tools: AgentToolCall[],
-  inflight: boolean,
   runningTool: AgentToolCall | undefined,
 ): string {
-  if (inflight) {
-    if (runningTool) return `正在调用 ${getToolFriendlyName(runningTool.name)}…`;
-    return "正在推理与生成…";
-  }
+  if (runningTool) return `正在调用 ${getToolFriendlyName(runningTool.name)}…`;
   const parts: string[] = [];
   if (tools.length > 0) {
     parts.push(`${tools.length} 次工具调用`);
@@ -641,7 +628,6 @@ function traceSummaryLabel(
   }
   if (thinkCount > 0) {
     parts.push(`${thinkCount} 次思考`);
-    if (thinkingMs > 0 && formatSeconds(thinkingMs) !== "0.0s") parts.push(formatSeconds(thinkingMs));
   }
   return parts.join(" · ") || "推理过程";
 }
@@ -658,7 +644,6 @@ function AgentTraceBlock({
   inflight,
   segments,
   isLast,
-  first,
 }: {
   message: UiAgentMessage;
   inflight: boolean;
@@ -666,8 +651,6 @@ function AgentTraceBlock({
   segments: AgentSegment[];
   /** 是不是本轮最后一段（它后面还没有文字） */
   isLast: boolean;
-  /** 是不是本轮第一段（整轮的思考耗时只对它有意义） */
-  first: boolean;
 }) {
   const active = inflight && isLast;
   const [open, setOpen] = useState(active);
@@ -697,18 +680,10 @@ function AgentTraceBlock({
     const tc = message.toolCalls.find((t) => t.id === (s.kind === "tool" ? s.id : ""));
     return tc ? [tc] : [];
   });
-  // 还什么都没收到、但这一段正在进行：也要有折叠头（"正在推理与生成…"）
-  const hasSteps = hasThink || tools.length > 0 || active;
-  if (!hasSteps) return null;
+  if (!hasThink && !tools.length) return null;
 
   const runningTool = [...tools].reverse().find((tc) => tc.status === "running");
-  const summary = traceSummaryLabel(
-    first ? (message.thinkingMs ?? 0) : 0,
-    thinkCount,
-    tools,
-    active,
-    runningTool,
-  );
+  const summary = traceSummaryLabel(thinkCount, tools, active ? runningTool : undefined);
 
   return (
     <div className="w-full text-sm">
@@ -743,8 +718,7 @@ function AgentTraceBlock({
                   key={`think-${i}`}
                   text={seg.text}
                   // 这段思考还在写：本轮进行中、它是本段轨道的最后一步、最终回答还没开始
-                  inflight={active && i === segments.length - 1 && message.thinkingMs == null && !message.text}
-                  thinkingMs={first && thinkCount === 1 ? message.thinkingMs : undefined}
+                  inflight={active && i === segments.length - 1 && message.phase === "thinking"}
                 />
               );
             }
@@ -2353,14 +2327,12 @@ function ChatTurnBlock({
   assistant,
   libraryNames,
   isLastTurn,
-  sessionCitations,
   onStopSubagent,
 }: {
   userMessage: UiAgentMessage | null;
   assistant: UiAgentMessage | null;
   libraryNames: ReadonlyMap<string, string>;
   isLastTurn: boolean;
-  sessionCitations?: Citation[];
   onStopSubagent?: (id: string) => void;
 }) {
   const inflight = assistant ? !assistant.done : false;
@@ -2369,6 +2341,7 @@ function ChatTurnBlock({
   // 段 → 块：按发生顺序排好（推理轨道、子 agent 行、文字消息各就各位，见 lib/agent-flow.ts）
   const blocks = useMemo(() => (assistant ? flowBlocksOf(assistant) : []), [assistant]);
   const lastBlock = blocks[blocks.length - 1];
+  const reasoning = assistant && !inflight ? reasoningLabel(assistant) : "";
 
   return (
     // 轮次之间只留空隙、不画分隔线：非最后一轮底部留 16px（原先分隔线占的位）
@@ -2393,9 +2366,13 @@ function ChatTurnBlock({
               </span>
             ) : null}
             {inflight ? (
-              <span className="inline-flex items-center gap-1.5 text-[11px] text-primary-deep font-medium">
-                <Loader2 className="h-3 w-3 animate-spin text-primary" />
-                正在生成…
+              <span role="status" aria-atomic="true" className="inline-flex items-center gap-1.5 text-xs text-primary-deep font-medium">
+                <Loader2 aria-hidden="true" className="h-3 w-3 motion-safe:animate-spin text-primary" />
+                {assistant.phase ? phaseLabels[assistant.phase] : "正在处理…"}
+              </span>
+            ) : reasoning ? (
+              <span className="text-xs text-muted-subtle tabular-nums">
+                {reasoning}
               </span>
             ) : null}
           </div>
@@ -2409,7 +2386,6 @@ function ChatTurnBlock({
                   inflight={inflight}
                   segments={block.segments}
                   isLast={block === lastBlock}
-                  first={block.first}
                 />
               );
             }
@@ -2441,12 +2417,7 @@ function ChatTurnBlock({
                 <AgentMarkdown
                   content={block.segment.text}
                   inflight={inflight}
-                  // message.done 没到之前（含唤醒流式期）先用本轮/会话已完成子任务带回的引用
-                  citations={
-                    assistant.citations ??
-                    turnSubagentCitations(assistant) ??
-                    (inflight ? sessionCitations : undefined)
-                  }
+                  citations={assistant.citations}
                 />
                 <CitationSources
                   citations={assistant.citations}
@@ -2456,24 +2427,6 @@ function ChatTurnBlock({
               </div>
             );
           })}
-
-          {/* 还一个段都没收到：轨道占位头 + 正在思考 */}
-          {blocks.length === 0 && inflight ? (
-            <>
-              <AgentTraceBlock
-                key="trace-pending"
-                message={assistant}
-                inflight={inflight}
-                segments={[]}
-                isLast
-                first
-              />
-              <div className="flex items-center gap-2 py-1.5 text-sm text-muted-subtle">
-                <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                <span className="font-medium">正在思考…</span>
-              </div>
-            </>
-          ) : null}
 
           {/* 底部：从左到右 = 操作栏 → token 数量（左对齐，不留右推空位） */}
           {!inflight && hasAnswer ? (
@@ -2959,12 +2912,7 @@ export function AgentChatPanel() {
         "off"
       );
     });
-  }, [
-    currentModel?.id,
-    currentModel?.default_thinking_level,
-    currentModel?.supports_thinking,
-    currentModel?.thinking_levels,
-  ]);
+  }, [currentModel]);
 
   // 消息更新时贴底滚动（用户已滚离底部超过 120px 则不打扰）
   useEffect(() => {
@@ -3193,9 +3141,6 @@ export function AgentChatPanel() {
     }
     return list;
   }, [messages]);
-
-  // 会话级已完成子智能体引用：供自动唤醒回复流式期提前渲染 [cN] chip
-  const sessionCitations = useMemo(() => sessionSubagentCitations(messages), [messages]);
 
   const empty = messages.length === 0;
   const connected = connection === "open";
@@ -3510,7 +3455,6 @@ export function AgentChatPanel() {
                       assistant={t.assistant}
                       libraryNames={directory.names}
                       isLastTurn={i === turns.length - 1}
-                      sessionCitations={sessionCitations}
                       onStopSubagent={stopSubagent}
                     />
                   ))}
