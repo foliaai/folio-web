@@ -456,10 +456,14 @@ export const MentionComposer = forwardRef<
       if (!editor) return;
       editor.focus();
       const sel = window.getSelection();
+      const space = document.createTextNode(NBSP);
+      // 一次插入，避免引用和空格之间多出空文本节点，导致退格找不到引用。
+      const fragment = document.createDocumentFragment();
+      fragment.append(buildPill(mention), space);
       if (!sel || sel.rangeCount === 0) {
         // 没有有效光标：直接追加到末尾
-        editor.appendChild(buildPill(mention));
-        editor.appendChild(document.createTextNode(NBSP));
+        editor.appendChild(fragment);
+        sel?.collapse(space, space.length);
         emit();
         return;
       }
@@ -474,34 +478,13 @@ export const MentionComposer = forwardRef<
         const m = before.match(/(?:^|\s|\u00A0)@([^\s@\u00A0]*)$/);
         const triggerLen = m ? m[1].length + 1 : 0; // +1 为 '@'
         const startIdx = offset - triggerLen;
-        const del = document.createRange();
-        del.setStart(node, startIdx);
-        del.setEnd(node, offset);
-        del.deleteContents();
-        const insert = document.createRange();
-        insert.setStart(node, startIdx);
-        insert.collapse(true);
-        const space = document.createTextNode(NBSP);
-        insert.insertNode(space);
-        insert.insertNode(buildPill(mention));
-        // 光标移到空格之后
-        const after = document.createRange();
-        after.setStartAfter(space);
-        after.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(after);
-      } else {
-        // 光标在元素节点：直接在 range 处插入
-        range.deleteContents();
-        const space = document.createTextNode(NBSP);
-        range.insertNode(space);
-        range.insertNode(buildPill(mention));
-        const after = document.createRange();
-        after.setStartAfter(space);
-        after.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(after);
+        range.setStart(node, startIdx);
+        range.setEnd(node, offset);
       }
+      range.deleteContents();
+      range.insertNode(fragment);
+      // 在可编辑文本内开始组词，避免 Chromium 把拼音首字母单独上屏。
+      sel.collapse(space, space.length);
       emit();
     },
     [emit]
@@ -533,15 +516,7 @@ export const MentionComposer = forwardRef<
       const space = document.createTextNode(NBSP);
       editor.appendChild(pill);
       editor.appendChild(space);
-      const sel = window.getSelection();
-      if (sel) {
-        // 光标落到空格之后：接着打的字跟在 pill 后面
-        const after = document.createRange();
-        after.setStartAfter(space);
-        after.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(after);
-      }
+      window.getSelection()?.collapse(space, space.length);
       lastSigRef.current = "";
       emit();
     },
@@ -652,7 +627,7 @@ export const MentionComposer = forwardRef<
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       // 0) IME 组合中：方向键/Enter 交给输入法选词，既不路由菜单也不发送
-      if (e.nativeEvent.isComposing) return;
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       // 1) 先给父组件路由浮层菜单（方向键 / Enter / Esc 选中）
       onMenuKeyDown?.(e);
       if (e.defaultPrevented) return;
