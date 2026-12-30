@@ -34,8 +34,12 @@ export const canManageServer = (
 
 ## 2. 聊天与历史
 
+`turn.phase` 驱动助手标题旁的状态（思考、组织回答、核对引用、审核资料依据）。等待首帧只显示“正在处理”，不将等待时间当成模型思考。`content.delta` 只使用当前消息段的来源，不向历史或后台任务借用编号；`content.reset` 仅移除当前未完成的文字与来源，不清空工具轨迹。收到 `message.done` 后以最终引用为准。工具从 `tool_call.started` 建行，在同 ID 的 `tool_call.completed` 一次接收与回放一致的展示参数。
+
+方案 C：`lib/agent-turn.ts` 统一归并实时帧和已发布的历史 `trace`。普通 `@` 和普通聊天同样显示 `thinking.delta`，可展开查看，工具按 ID 插入。严格模式仅呈现服务端阶段。`thinking_ms` 与 `usage.reasoning_tokens` 是独立的服务端观测值，不从计时或 token 数补造思考文字。仅使用新消息契约，与 Agent 同批发布；没有 `trace` 的存量数据不回推旧轨迹。
+
 `components/agent/AgentChatPanel.tsx` 先精确识别六个预留全名，复用 `components/agent/subagent/knowledgeToolDisplay.ts` 中文动词映射，再回落 `formatMcpToolName`；本地化名称不决定一种调用是否为子任务。直接操作显示普通工具行，例如“列出知识库文件”，无后台卡；委托沿用可展开卡，仅主消息作为正式答案。`lib/hooks/useAgentChat.ts` 继续按调用 ID 更新，`turn.done` 不终止其他后台卡。严格模式状态仅含脱敏阶段，不通过调试、参数弹窗或历史显示审核草稿。
 
-文件/目录元数据沿用 `components/knowledge/CitationChip.tsx` 的两种 `source_type`，正文按 `[cN]` 映射。无文件时展示目录信息，不伪造跳转目标；页码只转换一次。历史加载使用 `segments/tool_calls/citations`，`lib/agent-subagent.ts` 保持子任务跨轮定位，不根据工具显示名称创建第二张卡。主动停止、用户插话、刷新后只显示服务端确认的正式正文和来源。
+文件/目录元数据沿用 `components/knowledge/CitationChip.tsx` 的两种 `source_type`，正文按 `[cN]` 映射。无文件时展示目录信息，不伪造跳转目标；页码只转换一次。历史加载使用 `trace/tool_calls/content/citations`，`lib/agent-subagent.ts` 保持子任务跨轮定位，不根据工具显示名称创建第二张卡。主动停止、用户插话、刷新后只显示服务端确认的正式正文和来源。
 
 桌面与移动验证：键盘可访问详情与来源，状态有文本而非仅颜色，长文件名和窄屏不挤出操作区；收窄服务的权限不影响外部服务可操作性。不改站点视觉体系或另建样式文件。

@@ -1,6 +1,24 @@
-import type { AgentToolCall } from "@/lib/agent-chat-types";
+import type { AgentPhase, AgentToolCall, UiAgentMessage } from "@/lib/agent-chat-types";
 
 export const formatSeconds = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
+
+export const phaseLabels: Record<AgentPhase, string> = {
+  thinking: "正在思考…",
+  answering: "正在组织回答…",
+  checking: "正在核对引用…",
+  reviewing: "正在审核资料依据…",
+};
+
+export const reasoningLabel = (
+  { thinkingMs, usage }: Pick<UiAgentMessage, "thinkingMs" | "usage">,
+): string => {
+  const tokens = usage?.reasoning_tokens;
+  if (!usage?.reasoning_events && thinkingMs == null && !tokens) return "";
+  const details: string[] = [];
+  if (thinkingMs != null) details.push(thinkingMs < 100 ? "<0.1s" : formatSeconds(thinkingMs));
+  if (tokens != null) details.push(`${tokens.toLocaleString()} tokens`);
+  return ["推理", ...details].join(" · ");
+};
 
 /** 只累计有工具执行的时间，既不重复计算并行区间，也不算两批之间的模型等待。 */
 export const toolTimingLabel = (

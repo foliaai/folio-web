@@ -50,7 +50,7 @@ import {
 } from "@/lib/mentions";
 import { loadDraft, saveDraft } from "@/lib/composerDraft";
 import { armFileIconFallback } from "@/components/ui/FileIcon";
-import { mentionOf, selectedTextIn, serialize } from "@/components/agent/mentionDom";
+import { selectedTextIn, serialize } from "@/components/agent/mentionDom";
 import {
   mentionKindLabel,
   mentionPillClass,
@@ -213,11 +213,9 @@ function removeSlashTriggerAtCursor(editor: HTMLElement): boolean {
 function placeCursorAfter(node: Node): void {
   const sel = window.getSelection();
   if (!sel) return;
-  const r = document.createRange();
-  r.setStartAfter(node);
-  r.collapse(true);
-  sel.removeAllRanges();
-  sel.addRange(r);
+  // 光标留在可编辑的空格文本内。停在父节点边界会让 Chromium 把拼音首字母单独上屏。
+  if (node instanceof Text) sel.collapse(node, node.length);
+  else sel.collapse(...positionAfterNode(node));
 }
 
 /** 这个位置所在的 pill（不在 pill 里返回 null） */
@@ -805,7 +803,7 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
         // pill 后面已经带了一颗空格：紧跟在那里再敲空格不再多出一颗
         if (e.key === " " && caretAfterPillSpacer()) e.preventDefault();
       },
-      [onMenuKeyDown, onSubmit, tryDeleteAdjacentPill],
+      [onMenuKeyDown, onSubmit, emit, tryDeleteAdjacentPill],
     );
 
     return (
