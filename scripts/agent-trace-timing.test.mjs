@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { toolTimingLabel } from "../lib/agent-trace-timing.ts";
+import { reasoningLabel, toolTimingLabel } from "../lib/agent-trace-timing.ts";
+
+test("AC-WEB-003: missing telemetry and off do not imply a thinking phase", () => {
+  assert.equal(reasoningLabel({ usage: { requested_level: "low" } }), "");
+  assert.equal(reasoningLabel({ usage: { requested_level: "off", reasoning_tokens: 0 } }), "");
+  assert.equal(reasoningLabel({ thinkingMs: 1200, usage: { reasoning_tokens: null } }), "推理 · 1.2s");
+  assert.equal(reasoningLabel({ thinkingMs: 36, usage: { reasoning_tokens: 5 } }), "推理 · <0.1s · 5 tokens");
+  assert.equal(reasoningLabel({ usage: { reasoning_tokens: 24 } }), "推理 · 24 tokens");
+});
 
 test("parallel tools sharing the same 10s wait count it only once", () => {
   assert.equal(toolTimingLabel([

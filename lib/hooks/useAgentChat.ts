@@ -46,14 +46,7 @@ import {
   NEW_SESSION_DRAFT,
   saveDraft,
 } from "@/lib/composerDraft";
-import {
-  appendTextDelta,
-  appendThinkingDelta,
-  appendToolSegment,
-  closeTextSegment,
-  segmentsFromPersisted,
-  withThinkingMs,
-} from "@/lib/agent-flow";
+import { applyTurnFrame, replayTrace } from "@/lib/agent-turn";
 import {
   applySubagentDone,
   applySubagentProgress,
@@ -130,13 +123,7 @@ function fromPersistedMessage(m: AgentMessageItem): UiAgentMessage {
   const toolCalls = (m.tool_calls ?? []).map((tc) => ({
     id: tc.id,
     name: tc.name,
-    argsText: (() => {
-      try {
-        return JSON.stringify(tc.arguments ?? {}, null, 2);
-      } catch {
-        return "";
-      }
-    })(),
+    argsText: JSON.stringify(tc.arguments),
     status: "done" as const,
     resultBrief: tc.result_brief ?? undefined,
     timeMs: tc.time_ms ?? undefined,
@@ -144,26 +131,18 @@ function fromPersistedMessage(m: AgentMessageItem): UiAgentMessage {
     // 子 agent 记录（= subagent.done 去掉 id）还原成行状态；旧消息无此字段
     subagent: tc.subagent ? subagentStateFromRecord(tc.subagent) : undefined,
   }));
-  // 有序段：后端从落库 items 派生的唯一事实源（思考 / 工具 / 文字消息按发生顺序）
-  const segments = segmentsFromPersisted(m);
   return {
     id: m.message_id,
     role: "assistant",
     text: m.content,
     thinkingMs: m.thinking_ms ?? undefined,
-    usage: m.usage
-      ? {
-          total_tokens: m.usage.total_tokens,
-          input_tokens: m.usage.input_tokens,
-          cached_tokens: m.usage.cached_tokens,
-        }
-      : null,
+    usage: m.usage,
     citations: m.citations ?? undefined,
     webSources: m.web_sources,
     trigger: m.trigger ?? undefined,
     knowledgeScope: m.knowledge_scope ?? AUTO_SCOPE,
     toolCalls,
-    segments,
+    segments: replayTrace(m),
     done: true,
   };
 }
@@ -233,7 +212,6 @@ export function useAgentChat(): UseAgentChatResult {
   const inflightIdRef = useRef<string | null>(null);
   /** 发送中哨兵：waitForOpen/ensureSession 异步段内拦截重复发送（busy 尚未置位） */
   const sendingRef = useRef(false);
-  const thinkingStartRef = useRef<number | null>(null);
   /** 断线重连刚好撞上服务端正在跑一轮主回复时，等 turn.done 静默拉全量补齐 */
   const resyncOnTurnDoneRef = useRef(false);
   /** 对账时服务端应比本地多出的助手消息数（断线期间服务端自己起的那一轮，本地没有占位） */
@@ -425,7 +403,6 @@ export function useAgentChat(): UseAgentChatResult {
             }
             const assistantId = makeLocalId("a");
             inflightIdRef.current = assistantId;
-            thinkingStartRef.current = null;
             resyncOnTurnDoneRef.current = false;
             setInflightTrigger(frame.data.trigger);
             setBusy(true);
@@ -446,87 +423,16 @@ export function useAgentChat(): UseAgentChatResult {
           break;
         }
 
-        case "thinking.delta": {
-          if (thinkingStartRef.current == null) thinkingStartRef.current = Date.now();
-          // 段的拼接规则都在 lib/agent-flow.ts
-          patchInflight((m) => appendThinkingDelta(m, frame.data.text ?? ""));
-          break;
-        }
-
+        case "turn.phase":
+        case "thinking.delta":
+        case "content.reset":
         case "content.delta":
-          patchInflight((m) =>
-            withThinkingMs(appendTextDelta(m, frame.data.text ?? ""), thinkingStartRef.current),
-          );
+        case "tool_call.started":
+        case "tool_call.completed":
+        case "message.done":
+        case "usage":
+          patchInflight((m) => applyTurnFrame(m, frame));
           break;
-
-        case "tool_call.started": {
-          const { id, name } = frame.data;
-          patchInflight((m) =>
-            withThinkingMs(
-              // 子 agent 工具的 subagent.started 可能先到并已建行，去重防双行
-              m.toolCalls.some((t) => t.id === id)
-                ? m
-                : {
-                    ...appendToolSegment(m, id),
-                    toolCalls: [
-                      ...m.toolCalls,
-                      { id, name, argsText: "", status: "running" },
-                    ],
-                  },
-              thinkingStartRef.current,
-            ),
-          );
-          break;
-        }
-
-        case "tool_call.args_delta": {
-          const { id, text } = frame.data;
-          patchInflight((m) =>
-            withThinkingMs(
-              {
-                ...m,
-                toolCalls: m.toolCalls.map((tc) =>
-                  tc.id === id ? { ...tc, argsText: tc.argsText + (text ?? "") } : tc
-                ),
-              },
-              thinkingStartRef.current,
-            ),
-          );
-          break;
-        }
-
-        case "tool_call.completed": {
-          const { id, result_brief, time_ms, start_offset_ms, args } = frame.data;
-          patchInflight((m) => ({
-            ...m,
-            toolCalls: m.toolCalls.map((tc) =>
-              tc.id === id
-                ? {
-                    ...tc,
-                    status: "done" as const,
-                    // completed 帧带完整参数（部分工具不走 args_delta 流式）
-                    argsText: args || tc.argsText,
-                    resultBrief: result_brief ?? tc.resultBrief,
-                    timeMs: time_ms ?? tc.timeMs,
-                    startOffsetMs: start_offset_ms ?? tc.startOffsetMs,
-                  }
-                : tc
-            ),
-          }));
-          break;
-        }
-
-        case "message.done": {
-          const started = thinkingStartRef.current;
-          patchInflight((m) => ({
-            // 这条文字到此为止；引用对象（正文 [cN] → chip 的查表来源）跟着这一条走
-            ...closeTextSegment(m, frame.data.citations),
-            webSources: frame.data.web_sources,
-            // 思考耗时在首个正文 / 工具增量时已经记下（withThinkingMs）；这里只兜底
-            thinkingMs: m.thinkingMs ?? (started != null ? Date.now() - started : undefined),
-          }));
-          break;
-        }
 
         // 子 agent 三帧：按 tc.id 跨轮定位，后台异步执行期间可自由切换轮次或并发跑多个
         case "subagent.started":
@@ -545,15 +451,6 @@ export function useAgentChat(): UseAgentChatResult {
           patchByToolCallId(frame.data.id, (m) => applySubagentDone(m, frame.data));
           break;
 
-        case "usage": {
-          const { total_tokens, input_tokens, cached_tokens } = frame.data;
-          patchInflight((m) => ({
-            ...m,
-            usage: { total_tokens, input_tokens, cached_tokens },
-          }));
-          break;
-        }
-
         case "turn.done": {
           // 整个主 turn 结束：把进行中的 assistant 消息标记完结，输入框立刻解锁
           // （仍在后台跑的子智能体行不受影响，继续按 tc.id 独立接收 progress/done）
@@ -564,7 +461,6 @@ export function useAgentChat(): UseAgentChatResult {
             );
           }
           inflightIdRef.current = null;
-          thinkingStartRef.current = null;
           setInflightTrigger(null);
           setBusy(false);
           if (resyncOnTurnDoneRef.current) {
@@ -598,7 +494,6 @@ export function useAgentChat(): UseAgentChatResult {
           if (!cancelled && !stopNop) setLastError(frame.data?.error ?? "未知错误");
           const curId = inflightIdRef.current;
           inflightIdRef.current = null;
-          thinkingStartRef.current = null;
           resyncOnTurnDoneRef.current = false;
           setInflightTrigger(null);
           // 仅完结当前主回复消息，保留后台运行中的子智能体（主/子停止完全解耦）
@@ -630,12 +525,10 @@ export function useAgentChat(): UseAgentChatResult {
         const sid = activeIdRef.current;
         if (sid) {
           inflightIdRef.current = null;
-          thinkingStartRef.current = null;
           setInflightTrigger(null);
           handle.subscribeSession(sid);
         } else {
           inflightIdRef.current = null;
-          thinkingStartRef.current = null;
           setInflightTrigger(null);
           setBusy(false);
         }
@@ -680,7 +573,6 @@ export function useAgentChat(): UseAgentChatResult {
     async (targetId: string) => {
       activeIdRef.current = targetId;
       inflightIdRef.current = null;
-      thinkingStartRef.current = null;
       selfStartPendingRef.current = false;
       resyncOnTurnDoneRef.current = false;
       setInflightTrigger(null);
@@ -744,7 +636,6 @@ export function useAgentChat(): UseAgentChatResult {
   const newSession = useCallback(() => {
     activeIdRef.current = null;
     inflightIdRef.current = null;
-    thinkingStartRef.current = null;
     selfStartPendingRef.current = false;
     resyncOnTurnDoneRef.current = false;
     setInflightTrigger(null);
@@ -889,7 +780,6 @@ export function useAgentChat(): UseAgentChatResult {
         const attachmentMetas = (payload.attachments ?? []).filter((a) => a && a.file_id);
         const assistantId = makeLocalId("a");
         inflightIdRef.current = assistantId;
-        thinkingStartRef.current = null;
         selfStartPendingRef.current = true;
         resyncOnTurnDoneRef.current = false;
         setInflightTrigger("user");

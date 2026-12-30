@@ -12,6 +12,7 @@
 
 import type { AgentToolCall, UiAgentMessage, WebSource } from "@/lib/agent-chat-types";
 import type { Citation } from "@/lib/chat-types";
+import { applyTurnFrame } from "@/lib/agent-turn";
 
 // ---------------------------------------------------------------------------
 // 类型
@@ -220,21 +221,10 @@ function makeSubagentState(name: string, question: string, startedAt?: number): 
 /** subagent.started：把行状态挂到对应工具调用上（帧序未知，工具行缺失时补建） */
 export function applySubagentStart(m: UiAgentMessage, data: SubagentStartedPayload): UiAgentMessage {
   const state = makeSubagentState(data.name, data.task, data.started_at);
-  if (!m.toolCalls.some((tc) => tc.id === data.id)) {
-    return {
-      ...m,
-      // 新的工具段排在最后：最终回答还没开始（与 appendToolSegment 同一约定）
-      text: "",
-      toolCalls: [
-        ...m.toolCalls,
-        { id: data.id, name: data.name, argsText: "", status: "running", subagent: state },
-      ],
-      segments: [...m.segments, { kind: "tool", id: data.id }],
-    };
-  }
+  const started = applyTurnFrame(m, { type: "tool_call.started", data });
   return {
-    ...m,
-    toolCalls: m.toolCalls.map((tc) => (tc.id === data.id ? { ...tc, subagent: state } : tc)),
+    ...started,
+    toolCalls: started.toolCalls.map((tc) => (tc.id === data.id ? { ...tc, subagent: state } : tc)),
   };
 }
 
@@ -349,47 +339,6 @@ export function subagentStateFromRecord(record: SubagentRecord): SubagentState {
     record: status === "running" ? undefined : record,
     startedAt: record.started_at,
   };
-}
-
-/**
- * 流式阶段先用得上的引用：message.done 还没到时，本轮子 agent 记录里的引用
- * （编号与最终回答是同一套）先拿去渲染 chip，正文里的 [cN] 不必裸露到流结束。
- * 本轮没有带引用的子 agent 时返回 undefined（行为与没有 citations 一致）。
- */
-export function turnSubagentCitations(m: Pick<UiAgentMessage, "toolCalls">): Citation[] | undefined {
-  const out: Citation[] = [];
-  for (const tc of m.toolCalls) {
-    const list = tc.subagent?.record?.citations;
-    if (list && list.length > 0) out.push(...list);
-  }
-  return out.length > 0 ? out : undefined;
-}
-
-/**
- * 会话级已完成的子 agent 引用集合：自动唤醒的助手消息没有上一轮的 toolCalls，
- * 流式输出 [cN] 时靠这份会话汇总提前解析成可交互 chip，等 message.done 到齐再收敛。
- */
-export function sessionSubagentCitations(
-  messages: ReadonlyArray<Pick<UiAgentMessage, "toolCalls" | "citations">>,
-): Citation[] | undefined {
-  const seen = new Set<string>();
-  const out: Citation[] = [];
-  const push = (list?: Citation[]) => {
-    if (!list) return;
-    for (const c of list) {
-      const key = (c.alias || c.chunk_id || "").toLowerCase();
-      if (key && seen.has(key)) continue;
-      if (key) seen.add(key);
-      out.push(c);
-    }
-  };
-  for (const m of messages) {
-    for (const tc of m.toolCalls) {
-      push(tc.subagent?.record?.citations);
-    }
-    push(m.citations);
-  }
-  return out.length > 0 ? out : undefined;
 }
 
 /** 当前会话中正在后台运行的子智能体列表（供输入框上方轻量状态条展示） */

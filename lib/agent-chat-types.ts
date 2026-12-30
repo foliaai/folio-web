@@ -63,7 +63,7 @@ export type AgentClientFrame =
 export interface AgentToolCall {
   id: string;
   name: string;
-  /** 参数 JSON 累积（流式拼装） */
+  /** 完成时收到的展示参数 JSON，执行期间为空 */
   argsText: string;
   status: "running" | "done";
   resultBrief?: string;
@@ -86,7 +86,7 @@ export interface AgentTextSegment {
 }
 
 /**
- * 一轮里的有序段（按发生顺序交错；流式期前端拼装，回放由后端从 items 派生）。
+ * 一轮里的有序段（按发生顺序交错；实时和回放共用同一个段处理函数）。
  * 最后一条 text 段是最终回答（UiAgentMessage.text 就是它）；排在工具调用前面的
  * text 段是过程里说的话，渲染在它后面的那段轨道之上。
  */
@@ -95,10 +95,27 @@ export type AgentSegment =
   | { kind: "tool"; id: string }
   | AgentTextSegment;
 
+export type AgentTraceEntry =
+  | Exclude<AgentSegment, AgentTextSegment>
+  | Pick<AgentTextSegment, "kind" | "text" | "citations">;
+
 /** UI 消息模型 */
 export interface WebSource {
   title: string;
   url: string;
+}
+
+export type AgentPhase = "thinking" | "answering" | "checking" | "reviewing";
+
+export interface AgentUsage {
+  total_tokens?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_tokens?: number;
+  requested_level?: string | null;
+  effective_effort?: string | null;
+  reasoning_events?: number;
+  reasoning_tokens?: number | null;
 }
 
 export interface UiAgentMessage {
@@ -113,21 +130,17 @@ export interface UiAgentMessage {
   text: string;
   /** 本轮用户附件（user 消息气泡的 chip/缩略图渲染来源） */
   attachments?: AgentAttachmentMeta[];
-  /** 思考墙钟耗时（首个思考增量 → 首个正文/工具增量） */
+  phase?: AgentPhase;
+  /** 服务端观测的各次推理区间之和，不含工具等待。 */
   thinkingMs?: number;
   toolCalls: AgentToolCall[];
   /**
    * 有序段：思考与工具调用按实际发生顺序交错（多轮 agent loop 的每段思考
-   * 跟在触发它的工具调用之后）。流式期前端按帧序拼装；回放由后端从落库
-   * items 派生（无轨迹的纯文本轮为空数组）。
+   * 跟在触发它的工具调用之后）。回放顺序来自服务端 trace。
    */
   segments: AgentSegment[];
   /** 本轮 token 用量（turn 级；usage 帧 / 回放行填充；cached 用于命中率） */
-  usage?: {
-    total_tokens?: number;
-    input_tokens?: number;
-    cached_tokens?: number;
-  } | null;
+  usage?: AgentUsage | null;
   /** 主回答的引用对象（message.done.citations / 回放行；正文 [cN] 渲染成 chip 的查表来源） */
   citations?: Citation[];
   /** 触发来源（subagent = 后台子智能体完成后自动唤醒的汇报轮） */
@@ -159,14 +172,12 @@ export type AgentServerFrame =
       };
     }
   | { type: "thinking.delta"; data: { session_id?: string; text: string } }
-  | { type: "content.delta"; data: { session_id?: string; text: string } }
+  | { type: "turn.phase"; data: { session_id?: string; phase: AgentPhase } }
+  | { type: "content.delta"; data: { session_id?: string; text: string; citations?: Citation[] } }
+  | { type: "content.reset"; data: { session_id?: string } }
   | {
       type: "tool_call.started";
-      data: { session_id?: string; index?: number; id: string; name: string };
-    }
-  | {
-      type: "tool_call.args_delta";
-      data: { session_id?: string; index?: number; id: string; text: string };
+      data: { session_id?: string; id: string; name: string };
     }
   | {
       type: "tool_call.completed";
@@ -174,7 +185,7 @@ export type AgentServerFrame =
         session_id?: string;
         id: string;
         name: string;
-        args?: string;
+        args: string;
         result_brief?: string;
         time_ms?: number;
         start_offset_ms?: number | null;
@@ -204,13 +215,7 @@ export type AgentServerFrame =
     }
   | {
       type: "usage";
-      data: {
-        session_id?: string;
-        input_tokens?: number;
-        output_tokens?: number;
-        total_tokens?: number;
-        cached_tokens?: number;
-      };
+      data: AgentUsage & { session_id?: string; thinking_ms?: number | null };
     }
   | {
       type: "error";
@@ -283,26 +288,11 @@ export interface AgentMessageItem {
   trigger?: "user" | "subagent" | null;
   content: string;
   attachments?: AgentAttachmentMeta[] | null;
-  thinking?: string | null;
   thinking_ms?: number | null;
   tool_calls?: AgentPersistedToolCall[] | null;
-  /**
-   * 有序段（assistant 行；后端从落库 items 有序数组派生）：thinking 段带 text，
-   * tool 段的 id 对齐 tool_calls[].id（call_id），text 段是助手的一条文字消息。
-   * text 段里 final 的那条是最终回答（正文不重复下发，取 content），其余带 text。
-   * null = 没有任何段（纯文本轮也会有且只有一条 final 的 text 段）。
-   */
-  segments?: Array<
-    | { kind: "thinking"; text: string }
-    | { kind: "tool"; id: string; name?: string }
-    | { kind: "text"; id: string; text?: string; final?: boolean }
-  > | null;
-  usage?: {
-    input_tokens?: number;
-    output_tokens?: number;
-    total_tokens?: number;
-    cached_tokens?: number;
-  } | null;
+  /** 已发布的过程事件；最终回答只在 content，工具详情按 id 查 tool_calls。 */
+  trace: AgentTraceEntry[];
+  usage?: AgentUsage | null;
   /** 主回答引用到的引用对象（assistant 行；旧消息无此字段） */
   citations?: Citation[] | null;
   finish_reason?: string | null;
